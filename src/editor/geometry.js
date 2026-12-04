@@ -125,7 +125,8 @@ export function eraseStrokePartially(it, ax, ay, bx, by, r) {
 		if (run.length >= 4) out.push(run)
 	}
 	if (!out.length) return []
-	return [{ ...it, id: uid(), paths: out.map((p) => simplify(p, step / 4)) }]
+	const { shape, geom, ...rest } = it // a cut shape is a plain stroke, no longer editable as a shape
+	return [{ ...rest, id: uid(), paths: out.map((p) => simplify(p, step / 4)) }]
 }
 
 /** Insert points so that no segment is longer than `step`. */

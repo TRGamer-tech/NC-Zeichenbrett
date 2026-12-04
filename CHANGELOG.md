@@ -4,6 +4,12 @@
 -->
 # Changelog
 
+## 1.7.0
+- Shapes can be moved and resized after drawing. A new shape is selected right away; with the shape tool, tap the outline of an older shape to select it
+- Only the handles change a shape: the corner handles resize it (a perfect square or circle stays perfect), the round grip above it moves it, lines and arrows have a handle at each end. Any drag that does not start on a handle draws a new shape, also inside a selected one, so shapes never move by accident
+- Colour and line width buttons change the selected shape, Delete / Backspace removes it, Esc deselects it
+- A shape cut by the eraser becomes a normal stroke and can no longer be resized
+
 ## 1.6.0
 - Shapes: new shape tool (S) with rectangle, ellipse, triangle, line, arrow and double arrow. Drag from corner to corner. Hold still for a moment at the end (or hold Shift) and it snaps to a perfect square, circle, equilateral triangle or a line in 15° steps. S again switches to the next shape
 - Shapes are ordinary strokes: the eraser can remove parts of them, and they are saved like everything else

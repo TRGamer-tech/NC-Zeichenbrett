@@ -15,7 +15,7 @@ Zeichenbrett fixes exactly that and stays out of your way:
 - **Draw anywhere.** Strokes are never selectable boxes. Where you put the pen down, it draws.
 - **Pen, highlighter, eraser.** The eraser removes exactly what it touches, even just part of a line.
 - **Text fields.** With the text tool, tap to add a text field, tap one to edit its text, colour or size, drag it to move it, drag its corner handle to resize it (it stays real text, so it is sharp at any size). Only the text tool can grab text fields, so drawing never moves them. In PDFs they become real, searchable text.
-- **Shapes.** Rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end of the drag and the shape snaps to a perfect square, circle, equilateral triangle or a line in 15° steps.
+- **Shapes.** Rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end of the drag and the shape snaps to a perfect square, circle, equilateral triangle or a line in 15° steps. Afterwards, move and resize it with its handles (tap a shape's outline to select it). Only the handles change a shape, so drawing a new shape never moves an old one.
 - **Colors that work**, three line widths, undo and redo.
 - **Save, or save as copy, at any time**, as often as you like, also after you have already saved.
 - **Fast.** Opens in a fraction of a second (pdf-lib is only loaded when saving). Pages render on demand and stay sharp at any zoom, even on large CAD plans: when zooming in, only the visible part is re-rendered, and only the drawing operations inside it are executed.

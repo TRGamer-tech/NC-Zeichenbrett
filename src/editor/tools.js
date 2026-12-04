@@ -6,7 +6,9 @@
 //   pen / marker : draw (hold Shift for a straight line)
 //   shape        : line, arrow, double arrow, rectangle, ellipse, triangle (drag from corner to corner).
 //                  Hold still for a moment (or hold Shift) and it snaps: square, circle, equilateral
-//                  triangle, lines in 15° steps
+//                  triangle, lines in 15° steps. The new shape is selected; tap a shape's outline to
+//                  select an older one. Only its handles move / resize it: any drag that does not
+//                  start on a handle draws a new shape, so shapes never get moved by accident.
 //   eraser       : removes only what it touches, on all drawings
 //   text         : tap = new text field or edit an existing one, drag a text field = move it,
 //                  drag the round handle at its corner = resize it (it stays real text, so it
@@ -76,6 +78,7 @@ export class Tools {
 
 	setTool(t) {
 		this.cancelAction()
+		this.sel = null
 		this.s.tool = t
 		this.updateCursor()
 	}
@@ -169,7 +172,8 @@ export class Tools {
 
 		const isPen = e.pointerType === 'pen'
 		// with the text tool a finger may also place text: tap vs. drag is decided on the way
-		const fingerPans = e.pointerType === 'touch' && !this.fingerDraws() && this.s.tool !== 'text'
+		const grip = this.s.tool === 'shape' && !this.spaceDown && e.button <= 0 ? this.shapeHandleAt(e.clientX, e.clientY, e.pointerType) : null
+		const fingerPans = e.pointerType === 'touch' && !this.fingerDraws() && this.s.tool !== 'text' && !grip
 		if (e.button === 1 || (e.button === 2 && !isPen) || this.spaceDown || fingerPans) {
 			this.action = { type: 'pan', id: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, samples: [] }
 			this.v.scroller.style.cursor = 'grabbing'
@@ -201,9 +205,20 @@ export class Tools {
 			this.eraseTo(pt.x, pt.y)
 			return
 		}
-		if (!pt.inside) return
+		if (grip && !penEraser) {
+			// drag a handle of the selected shape: move or resize it
+			const it = grip.item
+			this.model.beginGesture()
+			this.action = { type: 'shapeEdit', id: e.pointerId, pointerType: e.pointerType, item: it, layer: grip.layer, kind: grip.kind, page: it.page, p0: this.v.toDoc(e.clientX, e.clientY, it.page) }
+			return
+		}
+		if (!pt.inside) {
+			if (this.s.tool === 'shape' && this.sel) { this.sel = null; this.v.requestLive() }
+			return
+		}
 		if (this.s.tool === 'shape') {
-			this.action = { type: 'shape', id: e.pointerId, page: pt.page, shape: this.s.shape, a: [pt.x, pt.y], b: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType }
+			// a drag always draws a new shape; a tap selects the shape under it (see onUp)
+			this.action = { type: 'shape', id: e.pointerId, page: pt.page, shape: this.s.shape, a: [pt.x, pt.y], b: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType, cx: e.clientX, cy: e.clientY, far: 0 }
 			this.armHold(this.action, e.clientX, e.clientY)
 			return
 		}
@@ -227,6 +242,10 @@ export class Tools {
 		let a = this.action
 		if (!a && this.s.tool === 'text' && e.pointerType === 'mouse' && !this.spaceDown) {
 			this.v.scroller.style.cursor = this.textHandleAt(e.clientX, e.clientY, 'mouse') ? 'nwse-resize' : 'text'
+		}
+		if (!a && this.s.tool === 'shape' && e.pointerType === 'mouse' && !this.spaceDown) {
+			const h = this.shapeHandleAt(e.clientX, e.clientY, 'mouse')
+			this.v.scroller.style.cursor = !h ? 'crosshair' : h.kind === 'move' ? 'move' : 'grab'
 		}
 		if (!a) return
 		// side button pressed in the middle of a stroke / shape: drop it and erase from here on
@@ -292,9 +311,19 @@ export class Tools {
 			this.v.requestLive()
 			return
 		}
+		if (a.type === 'shapeEdit') {
+			const it = a.item
+			const g = this.editGeom(it, it.geom, a.kind, a.p0, this.v.toDoc(e.clientX, e.clientY, a.page))
+			const next = shapeItem(it.shape, g, it)
+			this.model.gestureSetItems(a.layer, a.layer.items.map((x) => (x.id === it.id ? next : x)))
+			this.v.requestLive()
+			return
+		}
 		if (a.type === 'shape') {
 			const pt = this.v.toDoc(e.clientX, e.clientY, a.page)
 			a.b = [pt.x, pt.y]
+			a.far = Math.max(a.far, Math.hypot(e.clientX - a.cx, e.clientY - a.cy))
+			if (a.far >= TAP_SLOP && this.sel) this.sel = null // drawing a new shape: drop the selection
 			a.shift = e.shiftKey
 			if (!a.perfect && Math.hypot(e.clientX - a.hx, e.clientY - a.hy) > HOLD_SLOP) this.armHold(a, e.clientX, e.clientY)
 			this.v.requestLive()
@@ -341,9 +370,15 @@ export class Tools {
 		}
 		else if (a.type === 'shape') {
 			clearTimeout(a.holdTimer)
-			const it = e.type !== 'pointercancel' && this.buildShape(a)
-			if (it) this.model.addItem(it)
+			if (e.type === 'pointercancel') { /* nothing */ } else if (a.far < TAP_SLOP) {
+				// tap: select the shape under it (or nothing)
+				this.sel = this.shapeAt(this.v.toDoc(e.clientX, e.clientY, a.page), a.pointerType)?.id || null
+			} else {
+				const it = this.buildShape(a)
+				if (it) { this.model.addItem(it); this.sel = it.id }
+			}
 		}
+		else if (a.type === 'shapeEdit') this.model.endGesture()
 		else if (a.type === 'draw' && e.type !== 'pointercancel') {
 			const it = this.buildItem(a)
 			if (it) this.model.addItem(it)
@@ -353,7 +388,7 @@ export class Tools {
 
 	cancelAction() {
 		clearTimeout(this.action?.holdTimer)
-		if (this.action?.type === 'erase' || this.action?.type === 'textResize') this.model.endGesture()
+		if (['erase', 'textResize', 'shapeEdit'].includes(this.action?.type)) this.model.endGesture()
 		if (this.action?.type === 'text' && this.action.moved && this.action.layer) this.model.endGesture()
 		this.action = null
 		this.v.requestLive()
@@ -426,68 +461,175 @@ export class Tools {
 
 	/**
 	 * Shape item from a shape gesture. Shapes are ordinary strokes (one or more paths), so the
-	 * eraser, undo, saving and the PDF export need nothing special. They are built in screen
-	 * orientation, so a rectangle stays upright on rotated PDF pages.
+	 * eraser, undo, saving and the PDF export need nothing special. `geom` keeps what is needed
+	 * to move / resize the shape later; the eraser drops it (a cut shape is just a stroke).
+	 * Shapes are built in screen orientation, so a rectangle stays upright on rotated PDF pages.
 	 */
 	buildShape(a) {
-		const [x0, y0] = a.a
-		const { ux, uy, vx, vy } = this.v.screenAxes(a.page)
-		const ddx = a.b[0] - x0; const ddy = a.b[1] - y0
-		let dx = ddx * ux + ddy * uy // drag vector in screen directions, document units
-		let dy = ddx * vx + ddy * vy
+		const axes = this.v.screenAxes(a.page)
+		const f = frame(a.a, axes)
+		let [dx, dy] = f.toS(a.b)
 		if (Math.hypot(dx, dy) < this.docLen(2)) return null
-		const perfect = a.perfect || a.shift
-		const sgn = (v) => (v < 0 ? -1 : 1)
-		const width = this.docLen(this.s.width)
-		const toDoc = (sx, sy) => [x0 + sx * ux + sy * vx, y0 + sx * uy + sy * vy]
-		const path = (pts) => pts.flatMap(([sx, sy]) => toDoc(sx, sy))
-		// closed outline: run over the first corner once more so the joint looks like the others
-		const closed = (pts) => path([...pts, pts[0], pts[1]])
-		const head = (tx, ty, fx, fy) => {
-			const len = Math.hypot(tx - fx, ty - fy)
-			const hl = Math.min(len * 0.45, Math.max(width * 4, this.docLen(14)))
-			const ang = Math.atan2(ty - fy, tx - fx)
-			const w = Math.PI / 7
-			return path([
-				[tx - hl * Math.cos(ang - w), ty - hl * Math.sin(ang - w)],
-				[tx, ty],
-				[tx - hl * Math.cos(ang + w), ty - hl * Math.sin(ang + w)],
-			])
+		const perfect = !!(a.perfect || a.shift)
+		if (perfect) [dx, dy] = perfectDelta(a.shape, dx, dy)
+		const geom = { a: a.a.slice(), b: f.toD(dx, dy), perfect, axes, head: this.docLen(14) }
+		return shapeItem(a.shape, geom, { id: a.itemId || (a.itemId = uid()), page: a.page, color: this.s.color, width: this.docLen(this.s.width) })
+	}
+
+	// ------------------------------------------------- selected shape (shape tool only)
+	selectedShape() {
+		if (!this.sel) return null
+		for (const layer of this.model.layers) {
+			const it = layer.items.find((x) => x.id === this.sel)
+			if (it?.geom && layer.visible && !layer.locked) return { item: it, layer }
 		}
-		let paths
-		switch (a.shape) {
-		case 'rect': {
-			if (perfect) { const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = sgn(dx) * m; dy = sgn(dy) * m }
-			paths = [closed([[0, 0], [dx, 0], [dx, dy], [0, dy]])]
-			break
+		this.sel = null // erased, undone or hidden
+		return null
+	}
+
+	/** handles of a shape in client coordinates: corners / end points, plus the move grip */
+	shapeHandles(it) {
+		const g = it.geom
+		const f = frame(g.a, g.axes)
+		const [bx, by] = f.toS(g.b)
+		const pts = LINES.has(it.shape)
+			? [['a', g.a], ['b', g.b]]
+			: [[0, f.toD(0, 0)], [1, f.toD(bx, 0)], [2, f.toD(bx, by)], [3, f.toD(0, by)]]
+		const out = pts.map(([kind, [x, y]]) => ({ kind, c: this.v.docToClient(it.page, x, y) }))
+		const xs = out.map((h) => h.c[0]); const ys = out.map((h) => h.c[1])
+		// the move grip sits above the shape, never on or inside it
+		out.push({ kind: 'move', c: [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 30] })
+		return out
+	}
+
+	/** handle of the selected shape under a client point */
+	shapeHandleAt(clientX, clientY, pointerType) {
+		const s = this.selectedShape()
+		if (!s) return null
+		const reach = pointerType === 'touch' ? 22 : 12
+		let best = null
+		for (const h of this.shapeHandles(s.item)) {
+			const d = Math.hypot(h.c[0] - clientX, h.c[1] - clientY)
+			if (d <= reach && (!best || d < best.d)) best = { ...s, kind: h.kind, d }
 		}
-		case 'ellipse': {
-			if (perfect) { const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = sgn(dx) * m; dy = sgn(dy) * m }
-			const cx = dx / 2; const cy = dy / 2; const rx = Math.abs(dx) / 2; const ry = Math.abs(dy) / 2
-			const n = 96
-			const pts = []
-			for (let i = 0; i < n; i++) pts.push([cx + rx * Math.cos(i / n * 2 * Math.PI), cy + ry * Math.sin(i / n * 2 * Math.PI)])
-			paths = [closed(pts)]
-			break
+		return best
+	}
+
+	/** topmost editable shape whose outline is near a document point */
+	shapeAt(pt, pointerType) {
+		const r = this.docLen(pointerType === 'touch' ? 16 : 8)
+		for (let li = this.model.layers.length - 1; li >= 0; li--) {
+			const layer = this.model.layers[li]
+			if (!layer.visible || layer.locked) continue
+			for (let k = layer.items.length - 1; k >= 0; k--) {
+				const it = layer.items[k]
+				if (it.geom && it.page === pt.page && itemHit(it, pt.x, pt.y, pt.x, pt.y, r)) return it
+			}
 		}
-		case 'triangle': {
-			if (perfect) dy = sgn(dy) * Math.abs(dx) * Math.sqrt(3) / 2
-			// the tip always points up on the screen
-			const l = Math.min(0, dx); const r = Math.max(0, dx); const top = Math.min(0, dy); const bottom = Math.max(0, dy)
-			paths = [closed([[(l + r) / 2, top], [r, bottom], [l, bottom]])]
-			break
+		return null
+	}
+
+	/** new geometry while a handle is dragged from document point p0 to p */
+	editGeom(it, g0, kind, p0, p) {
+		const g = { ...g0 }
+		if (kind === 'move') {
+			const dx = p.x - p0.x; const dy = p.y - p0.y
+			g.a = [g0.a[0] + dx, g0.a[1] + dy]
+			g.b = [g0.b[0] + dx, g0.b[1] + dy]
+			return g
 		}
-		default: { // line, arrow, doubleArrow
-			if (perfect) [dx, dy] = snapLine(0, 0, dx, dy)
-			paths = [path([[0, 0], [dx, dy]])]
-			if (a.shape === 'arrow' || a.shape === 'doubleArrow') paths.push(head(dx, dy, 0, 0))
-			if (a.shape === 'doubleArrow') paths.push(head(0, 0, dx, dy))
+		if (kind === 'a' || kind === 'b') {
+			// line end point; a "perfect" line keeps snapping to 15° steps
+			const fixed = kind === 'a' ? g0.b : g0.a
+			const f = frame(fixed, g0.axes)
+			let [dx, dy] = f.toS([p.x, p.y])
+			if (g0.perfect) [dx, dy] = perfectDelta(it.shape, dx, dy)
+			g[kind] = f.toD(dx, dy)
+			return g
 		}
+		// box corner k: the opposite corner stays put, a perfect shape keeps its proportions
+		const f = frame(g0.a, g0.axes)
+		const [bx, by] = f.toS(g0.b)
+		const corners = [[0, 0], [bx, 0], [bx, by], [0, by]]
+		const F = corners[(kind + 2) % 4]
+		const [px, py] = f.toS([p.x, p.y])
+		let qx = px - F[0]; let qy = py - F[1]
+		if (g0.perfect) [qx, qy] = perfectDelta(it.shape, qx, qy)
+		g.a = f.toD(F[0], F[1])
+		g.b = f.toD(F[0] + qx, F[1] + qy)
+		return g
+	}
+
+	/** change color / width of the selected shape (toolbar), one undo step */
+	restyleSelection(patch) {
+		const s = this.selectedShape()
+		if (!s) return false
+		const it = s.item
+		this.model.replaceItem(s.layer, it, shapeItem(it.shape, it.geom, { id: it.id, page: it.page, color: it.color, width: it.width, ...patch }))
+		return true
+	}
+
+	deleteSelection() {
+		const s = this.selectedShape()
+		if (!s) return false
+		this.model.removeItem(s.layer, s.item)
+		this.sel = null
+		return true
+	}
+
+	drawSelection(ctx) {
+		const s = this.selectedShape()
+		if (!s) return
+		const d = this.v.dpr
+		const r = this.v.overlay.getBoundingClientRect()
+		const hs = this.shapeHandles(s.item).map((h) => ({ ...h, x: (h.c[0] - r.left) * d, y: (h.c[1] - r.top) * d }))
+		const blue = 'rgba(0, 103, 158, 1)'
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		const move = hs.pop()
+		if (!LINES.has(s.item.shape)) {
+			ctx.beginPath()
+			hs.forEach((h, k) => { if (k) ctx.lineTo(h.x, h.y); else ctx.moveTo(h.x, h.y) })
+			ctx.closePath()
+			ctx.lineWidth = d
+			ctx.setLineDash([4 * d, 3 * d])
+			ctx.strokeStyle = blue
+			ctx.stroke()
+			ctx.setLineDash([])
 		}
-		return {
-			id: uid(), type: 'stroke', page: a.page, tool: 'pen', shape: a.shape, paths,
-			color: this.s.color, width, opacity: 1, cap: 'round',
+		// connector to the move grip
+		const top = hs.reduce((m, h) => (h.y < m.y ? h : m))
+		ctx.beginPath()
+		ctx.moveTo(move.x, move.y + 9 * d)
+		ctx.lineTo(move.x, top.y)
+		ctx.lineWidth = d
+		ctx.strokeStyle = blue
+		ctx.stroke()
+		for (const h of hs) {
+			ctx.beginPath()
+			ctx.arc(h.x, h.y, 6 * d, 0, Math.PI * 2)
+			ctx.fillStyle = '#fff'
+			ctx.fill()
+			ctx.lineWidth = 2 * d
+			ctx.strokeStyle = blue
+			ctx.stroke()
 		}
+		// move grip: blue dot with a four-way arrow
+		ctx.beginPath()
+		ctx.arc(move.x, move.y, 10 * d, 0, Math.PI * 2)
+		ctx.fillStyle = blue
+		ctx.fill()
+		ctx.beginPath()
+		const a = 6 * d; const w = 2.5 * d
+		for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+			ctx.moveTo(move.x, move.y)
+			ctx.lineTo(move.x + ux * a, move.y + uy * a)
+			ctx.moveTo(move.x + ux * a - uy * w - ux * w, move.y + uy * a + ux * w - uy * w)
+			ctx.lineTo(move.x + ux * a, move.y + uy * a)
+			ctx.lineTo(move.x + ux * a + uy * w - ux * w, move.y + uy * a - ux * w - uy * w)
+		}
+		ctx.lineWidth = 1.5 * d
+		ctx.strokeStyle = '#fff'
+		ctx.stroke()
 	}
 
 	eraseTo(x, y) {
@@ -516,7 +658,7 @@ export class Tools {
 
 	drawLive(ctx) {
 		const a = this.action
-		if (a?.type === 'draw' || a?.type === 'shape') {
+		if (a?.type === 'draw' || (a?.type === 'shape' && a.far >= TAP_SLOP)) {
 			const it = a.type === 'draw' ? this.buildItem(a) : this.buildShape(a)
 			if (it) {
 				this.v.clipToPage(ctx, a.page)
@@ -524,6 +666,7 @@ export class Tools {
 			}
 		}
 		if (this.s.tool === 'text') this.drawTextFrames(ctx)
+		if (this.s.tool === 'shape' && a?.type !== 'shape') this.drawSelection(ctx)
 		if (this.hover) {
 			const r = this.v.overlay.getBoundingClientRect()
 			const d = this.v.dpr
@@ -570,6 +713,71 @@ Tools.prototype.drawTextFrames = function (ctx) {
 			}
 		}
 	}
+}
+
+const LINES = new Set(['line', 'arrow', 'doubleArrow'])
+
+/** screen-aligned frame at document point o: toS = document -> (right, down), toD = back */
+function frame(o, { ux, uy, vx, vy }) {
+	return {
+		toS: ([x, y]) => [(x - o[0]) * ux + (y - o[1]) * uy, (x - o[0]) * vx + (y - o[1]) * vy],
+		toD: (sx, sy) => [o[0] + sx * ux + sy * vx, o[1] + sx * uy + sy * vy],
+	}
+}
+
+/** square / circle, equilateral triangle, or a line in 15° steps */
+function perfectDelta(shape, dx, dy) {
+	const sgn = (v) => (v < 0 ? -1 : 1)
+	if (LINES.has(shape)) return snapLine(0, 0, dx, dy)
+	if (shape === 'triangle') return [dx, sgn(dy) * Math.abs(dx) * Math.sqrt(3) / 2]
+	const m = Math.max(Math.abs(dx), Math.abs(dy))
+	return [sgn(dx) * m, sgn(dy) * m]
+}
+
+/** stroke paths of a shape from its geometry */
+function shapePaths(shape, g, width) {
+	const f = frame(g.a, g.axes)
+	const [dx, dy] = f.toS(g.b)
+	const path = (pts) => pts.flatMap(([sx, sy]) => f.toD(sx, sy))
+	// closed outline: run over the first corner once more so the joint looks like the others
+	const closed = (pts) => path([...pts, pts[0], pts[1]])
+	const head = (tx, ty, fx, fy) => {
+		const len = Math.hypot(tx - fx, ty - fy)
+		const hl = Math.min(len * 0.45, Math.max(width * 4, g.head || 0))
+		const ang = Math.atan2(ty - fy, tx - fx)
+		const w = Math.PI / 7
+		return path([
+			[tx - hl * Math.cos(ang - w), ty - hl * Math.sin(ang - w)],
+			[tx, ty],
+			[tx - hl * Math.cos(ang + w), ty - hl * Math.sin(ang + w)],
+		])
+	}
+	switch (shape) {
+	case 'rect':
+		return [closed([[0, 0], [dx, 0], [dx, dy], [0, dy]])]
+	case 'ellipse': {
+		const cx = dx / 2; const cy = dy / 2; const rx = Math.abs(dx) / 2; const ry = Math.abs(dy) / 2
+		const n = 96
+		const pts = []
+		for (let i = 0; i < n; i++) pts.push([cx + rx * Math.cos(i / n * 2 * Math.PI), cy + ry * Math.sin(i / n * 2 * Math.PI)])
+		return [closed(pts)]
+	}
+	case 'triangle': {
+		// the tip always points up on the screen
+		const l = Math.min(0, dx); const r = Math.max(0, dx); const top = Math.min(0, dy); const bottom = Math.max(0, dy)
+		return [closed([[(l + r) / 2, top], [r, bottom], [l, bottom]])]
+	}
+	default: { // line, arrow, doubleArrow
+		const paths = [path([[0, 0], [dx, dy]])]
+		if (shape === 'arrow' || shape === 'doubleArrow') paths.push(head(dx, dy, 0, 0))
+		if (shape === 'doubleArrow') paths.push(head(0, 0, dx, dy))
+		return paths
+	}
+	}
+}
+
+function shapeItem(shape, geom, { id, page, color, width }) {
+	return { id, type: 'stroke', page, tool: 'pen', shape, geom, paths: shapePaths(shape, geom, width), color, width, opacity: 1, cap: 'round' }
 }
 
 function pinchInfo(t) {

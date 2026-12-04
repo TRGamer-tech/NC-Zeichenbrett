@@ -333,6 +333,7 @@ class Editor {
 		for (const sw of this.swatches) sw.classList.toggle('zb-active', sw.dataset.color.toLowerCase() === c.toLowerCase())
 		if (this.settings.tool === 'eraser') this.setTool('pen')
 		this.textField?.setColor(c)
+		if (this.settings.tool === 'shape') this.tools.restyleSelection({ color: c })
 		this.updateSizeUI()
 		storeSettings(this.settings)
 	}
@@ -341,6 +342,7 @@ class Editor {
 		const { key, values } = SIZES[this.settings.tool]
 		this.settings[key] = values[i]
 		if (this.settings.tool === 'text') this.textField?.setSize(values[i] / this.viewer.scale)
+		if (this.settings.tool === 'shape') this.tools.restyleSelection({ width: this.tools.docLen(values[i]) })
 		this.updateSizeUI()
 		storeSettings(this.settings)
 	}
@@ -390,7 +392,12 @@ class Editor {
 		if (mod && k === 'y') { e.preventDefault(); this.commitText(); this.model.redo(); return }
 		if (mod) return
 		if (e.key === ' ') { e.preventDefault(); this.tools.spaceDown = true; this.tools.updateCursor(); return }
-		if (e.key === 'Escape') { if (this.shapeMenu) this.toggleShapeMenu(false); else this.close(); return }
+		if (e.key === 'Escape') {
+			if (this.shapeMenu) this.toggleShapeMenu(false)
+			else if (this.tools.sel) { this.tools.sel = null; this.viewer.requestLive() } else this.close()
+			return
+		}
+		if ((e.key === 'Delete' || e.key === 'Backspace') && this.tools.deleteSelection()) { e.preventDefault(); return }
 		if (e.key === '+' || e.key === '=') { this.viewer.zoomBy(1.25); return }
 		if (e.key === '-') { this.viewer.zoomBy(1 / 1.25); return }
 		if (e.key === '0') { this.viewer.fit('width'); return }
