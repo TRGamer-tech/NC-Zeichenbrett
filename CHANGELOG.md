@@ -9,6 +9,7 @@
 - Only the handles change a shape: the corner handles resize it (a perfect square or circle stays perfect), the round grip above it moves it, lines and arrows have a handle at each end. Any drag that does not start on a handle draws a new shape, also inside a selected one, so shapes never move by accident
 - Colour and line width buttons change the selected shape, Delete / Backspace removes it, Esc deselects it
 - A shape cut by the eraser becomes a normal stroke and can no longer be resized
+- Samsung S Pen: the side button now erases. Samsung tablets do not report the button to the browser; instead the pen touches without a pointerdown and with pressure 0, which Zeichenbrett now recognises. The Pen test in the personal settings recognises it too. (No eraser preview while hovering on Samsung: the hover looks the same with and without the button)
 
 ## 1.6.0
 - Shapes: new shape tool (S) with rectangle, ellipse, triangle, line, arrow and double arrow. Drag from corner to corner. Hold still for a moment at the end (or hold Shift) and it snaps to a perfect square, circle, equilateral triangle or a line in 15° steps. S again switches to the next shape

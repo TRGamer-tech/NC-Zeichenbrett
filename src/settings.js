@@ -74,10 +74,16 @@ function initPenTest(root) {
 			: button ? t('Pen and side button detected: the side button erases in Zeichenbrett.') : t('Pen detected, but no side button so far. Hold the side button while touching or hovering.')
 		result.classList.toggle('success', pen && button)
 	}
+	const down = new Set()
 	const show = (e) => {
+		if (e.type === 'pointerdown') down.add(e.pointerId)
+		if (e.type === 'pointerup' || e.type === 'pointercancel') down.delete(e.pointerId)
 		if (e.pointerType === 'pen') pen = true
-		if (e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & (2 | 32)))) button = true
-		const line = `${e.type.padEnd(12)} ${(kind[e.pointerType] || e.pointerType || '-').padEnd(7)} button=${e.button} buttons=${e.buttons}` + (e.pressure !== undefined ? ` pressure=${e.pressure.toFixed(2)}` : '')
+		// standard: button 2 / 5, buttons 2 / 32. Samsung S Pen: buttons=1 on moves without a pointerdown
+		const samsung = e.pointerType === 'pen' && e.type === 'pointermove' && (e.buttons & 1) && !down.has(e.pointerId)
+		const side = e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & (2 | 32)) || samsung)
+		if (side) button = true
+		const line = `${e.type.padEnd(12)} ${(kind[e.pointerType] || e.pointerType || '-').padEnd(7)} button=${e.button} buttons=${e.buttons}` + (e.pressure !== undefined ? ` pressure=${e.pressure.toFixed(2)}` : '') + (side ? '  <' : '')
 		// moves only when something changed, so the log stays readable
 		if (e.type === 'pointermove' && line.replace('pointermove', '') === last) return
 		last = line.replace(e.type, '')
