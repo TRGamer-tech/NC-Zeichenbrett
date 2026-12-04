@@ -44,7 +44,7 @@ export class Viewer {
 		this.lctx = this.live.getContext('2d')
 
 		this.buildPages()
-		this._onScroll = () => { this.interacting(); this.requestOverlay(); this.scheduleRender() }
+		this._onScroll = () => { this.interacting(); this.requestOverlay(); this.requestLive(); this.scheduleRender() }
 		this.scroller.addEventListener('scroll', this._onScroll, { passive: true })
 		this._ro = new ResizeObserver(() => this.onResize())
 		this._ro.observe(this.scroller)

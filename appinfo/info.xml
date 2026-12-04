@@ -13,7 +13,7 @@
 
 * **Draw anywhere:** strokes are never selectable boxes, so putting the pen down always draws. No more old lines that move when you start a new one on top of them.
 * **Pen, highlighter and an eraser** that removes exactly what it touches, even parts of a line
-* **Text fields** you can add, edit, move and remove at any time; in PDFs they are real, searchable text
+* **Text fields** you can add, edit, move, resize and remove at any time; they stay sharp at every size, and in PDFs they are real, searchable text
 * **Shapes:** rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end and it snaps to a perfect square, circle or straight line
 * **Colors that just work,** three line widths, undo and redo
 * **Save or save as copy, at any time,** as often as you like, also after saving
@@ -28,7 +28,7 @@ Open a file from the "…" menu with **Draw & annotate**, or simply click it if 
 
 * **Überall zeichnen:** Striche sind nie auswählbare Rahmen. Wo du den Stift ansetzt, wird gezeichnet. Keine alten Linien mehr, die sich verschieben, wenn du darauf neu ansetzt.
 * **Stift, Textmarker und Radierer,** der genau das entfernt, was er berührt, auch nur Teile einer Linie
-* **Textfelder,** die du jederzeit hinzufügen, bearbeiten, verschieben und entfernen kannst; in PDFs sind sie echter, durchsuchbarer Text
+* **Textfelder,** die du jederzeit hinzufügen, bearbeiten, verschieben, in der Grösse ändern und entfernen kannst; sie bleiben in jeder Grösse scharf, und in PDFs sind sie echter, durchsuchbarer Text
 * **Formen:** Rechteck, Ellipse, Dreieck, Linie, Pfeil und Doppelpfeil. Am Ende kurz stillhalten, und es wird ein perfektes Quadrat, ein Kreis oder eine gerade Linie
 * **Farben, die einfach funktionieren,** drei Strichstärken, Rückgängig und Wiederholen
 * **Speichern oder als Kopie speichern, jederzeit,** so oft du willst, auch nach dem Speichern

@@ -8,7 +8,9 @@
 //                  Hold still for a moment (or hold Shift) and it snaps: square, circle, equilateral
 //                  triangle, lines in 15° steps
 //   eraser       : removes only what it touches, on all drawings
-//   text         : tap = new text field or edit an existing one, drag a text field = move it.
+//   text         : tap = new text field or edit an existing one, drag a text field = move it,
+//                  drag the round handle at its corner = resize it (it stays real text, so it
+//                  is sharp at any size).
 //                  Text fields can only be grabbed with this tool, never while drawing.
 //   two fingers, middle/right mouse button, Space + drag : pan,  Ctrl + wheel / pinch : zoom
 //
@@ -67,6 +69,8 @@ export class Tools {
 		sc.addEventListener('wheel', (e) => this.onWheel(e), { passive: false })
 		sc.addEventListener('contextmenu', (e) => e.preventDefault())
 		viewer.liveDraw = (ctx) => this.drawLive(ctx)
+		// text frames and their resize handles live on the live layer: keep them in sync
+		model.onChange(() => { if (this.s.tool === 'text') this.v.requestLive() })
 		this.updateCursor()
 	}
 
@@ -179,6 +183,14 @@ export class Tools {
 		const pt = this.v.toDoc(e.clientX, e.clientY)
 		if (this.s.tool === 'text' && !penEraser) {
 			this.hooks.beforeTextPointer?.()
+			const grip = this.textHandleAt(e.clientX, e.clientY, e.pointerType)
+			if (grip) {
+				const it = grip.item
+				const p0 = this.v.toDoc(e.clientX, e.clientY, it.page)
+				this.model.beginGesture()
+				this.action = { type: 'textResize', id: e.pointerId, pointerType: e.pointerType, item: it, layer: grip.layer, page: it.page, p0: this.alongDiagonal(it, p0) }
+				return
+			}
 			const hit = this.findText(pt)
 			this.action = { type: 'text', id: e.pointerId, pointerType: e.pointerType, cx: e.clientX, cy: e.clientY, x: e.clientX, y: e.clientY, pt, hit, page: hit ? hit.page : pt.page, samples: [] }
 			return
@@ -213,6 +225,9 @@ export class Tools {
 			this.v.requestLive()
 		}
 		let a = this.action
+		if (!a && this.s.tool === 'text' && e.pointerType === 'mouse' && !this.spaceDown) {
+			this.v.scroller.style.cursor = this.textHandleAt(e.clientX, e.clientY, 'mouse') ? 'nwse-resize' : 'text'
+		}
 		if (!a) return
 		// side button pressed in the middle of a stroke / shape: drop it and erase from here on
 		if (penErase && a.id === e.pointerId && (a.type === 'draw' || a.type === 'shape')) {
@@ -238,6 +253,18 @@ export class Tools {
 			a.x = e.clientX; a.y = e.clientY
 			a.samples.push({ t: performance.now(), x: e.clientX, y: e.clientY })
 			if (a.samples.length > 8) a.samples.shift()
+			return
+		}
+		if (a.type === 'textResize') {
+			// scale with the corner handle, the top-left corner stays put
+			const it = a.item
+			const now = this.alongDiagonal(it, this.v.toDoc(e.clientX, e.clientY, a.page))
+			const f = a.p0 > 0 ? now / a.p0 : 1
+			const size = Math.min(Math.max(it.size * f, this.docLen(6)), it.size * 20)
+			const k = size / it.size
+			const next = { ...it, size, w: it.w * k, h: it.h * k }
+			this.model.gestureSetItems(a.layer, a.layer.items.map((x) => (x.id === it.id ? next : x)))
+			this.v.requestLive()
 			return
 		}
 		if (a.type === 'text') {
@@ -302,7 +329,7 @@ export class Tools {
 			this.updateCursor()
 			if (a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
 		}
-		else if (a.type === 'erase') this.model.endGesture()
+		else if (a.type === 'erase' || a.type === 'textResize') this.model.endGesture()
 		else if (a.type === 'text') {
 			if (a.moved && a.hit && a.layer) this.model.endGesture()
 			else if (a.moved && a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
@@ -326,7 +353,7 @@ export class Tools {
 
 	cancelAction() {
 		clearTimeout(this.action?.holdTimer)
-		if (this.action?.type === 'erase') this.model.endGesture()
+		if (this.action?.type === 'erase' || this.action?.type === 'textResize') this.model.endGesture()
 		if (this.action?.type === 'text' && this.action.moved && this.action.layer) this.model.endGesture()
 		this.action = null
 		this.v.requestLive()
@@ -350,6 +377,37 @@ export class Tools {
 			blend: marker ? 'multiply' : undefined,
 			cap: marker ? 'butt' : 'round',
 		}
+	}
+
+	/** text frame with a little padding (document units) */
+	textFrame(it) {
+		const pad = this.docLen(3)
+		return textCorners({ ...it, x: it.x - (it.ux + it.vx) * pad, y: it.y - (it.uy + it.vy) * pad, w: it.w + 2 * pad, h: it.h + 2 * pad })
+	}
+
+	/** resize handle (bottom-right corner of the text frame) under a client point */
+	textHandleAt(clientX, clientY, pointerType) {
+		const reach = pointerType === 'touch' ? 22 : 12
+		for (const i of this.v.visibleRange(0)) {
+			for (let li = this.model.layers.length - 1; li >= 0; li--) {
+				const layer = this.model.layers[li]
+				if (!layer.visible || layer.locked) continue
+				for (const it of this.v.itemsOnPage(layer, i)) {
+					if (it.type !== 'text' || it.id === this.v.hiddenItemId) continue
+					const [hx, hy] = this.textFrame(it)[2]
+					const [cx, cy] = this.v.docToClient(i, hx, hy)
+					if (Math.hypot(cx - clientX, cy - clientY) <= reach) return { item: it, layer }
+				}
+			}
+		}
+		return null
+	}
+
+	/** position of a document point along the text's diagonal (top-left = 0) */
+	alongDiagonal(it, p) {
+		const dx = it.ux * it.w + it.vx * it.h
+		const dy = it.uy * it.w + it.vy * it.h
+		return ((p.x - it.x) * dx + (p.y - it.y) * dy) / Math.hypot(dx, dy)
 	}
 
 	/** (re)start the "hold still" timer of a shape gesture at client point (x, y) */
@@ -491,20 +549,24 @@ Tools.prototype.drawTextFrames = function (ctx) {
 			if (!layer.visible || layer.locked) continue
 			for (const it of this.v.itemsOnPage(layer, i)) {
 				if (it.type !== 'text' || it.id === this.v.hiddenItemId) continue
-				const pad = this.docLen(3)
-				const c = textCorners({ ...it, x: it.x - (it.ux + it.vx) * pad, y: it.y - (it.uy + it.vy) * pad, w: it.w + 2 * pad, h: it.h + 2 * pad })
+				const c = this.textFrame(it).map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
 				ctx.setTransform(1, 0, 0, 1, 0, 0)
 				ctx.beginPath()
-				c.forEach(([x, y], k) => {
-					const px = m[0] * x + m[2] * y + m[4]; const py = m[1] * x + m[3] * y + m[5]
-					if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py)
-				})
+				c.forEach(([px, py], k) => { if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py) })
 				ctx.closePath()
 				ctx.lineWidth = d
 				ctx.setLineDash([4 * d, 3 * d])
 				ctx.strokeStyle = 'rgba(0, 103, 158, 0.9)'
 				ctx.stroke()
 				ctx.setLineDash([])
+				// resize handle
+				ctx.beginPath()
+				ctx.arc(c[2][0], c[2][1], 6 * d, 0, Math.PI * 2)
+				ctx.fillStyle = '#fff'
+				ctx.fill()
+				ctx.lineWidth = 2 * d
+				ctx.strokeStyle = 'rgba(0, 103, 158, 1)'
+				ctx.stroke()
 			}
 		}
 	}
