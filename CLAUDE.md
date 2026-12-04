@@ -9,7 +9,7 @@ Zeichenbrett: a Nextcloud app (PHP backend in `lib/`, plain JS frontend in `src/
 ## Build and check
 
 - `node scripts/l10n.mjs` checks that every `t('...')` / `$l->t('...')` string is translated and generates `l10n/*.js|json`. Translations live in `l10n/src/<lang>.json`; add new keys at the end instead of re-sorting the files.
-  - `de` uses "du", `de_DE` uses "Sie". German texts use Swiss spelling: never "ß", always "ss".
+  - `de` uses "du", `de_DE` uses "Sie". German texts use Swiss spelling: no Eszett (sharp s), always "ss".
 - `node build.mjs` builds `js/` (not committed). `./package.sh` builds `dist/zeichenbrett-<version>.tar.gz`, which is what CI checks.
 - Validate `appinfo/info.xml` against Nextcloud's `resources/app-info.xsd` after changing it.
 
