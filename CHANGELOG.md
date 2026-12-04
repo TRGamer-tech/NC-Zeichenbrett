@@ -4,6 +4,12 @@
 -->
 # Changelog
 
+## 1.6.0
+- Shapes: new shape tool (S) with rectangle, ellipse, triangle, line, arrow and double arrow. Drag from corner to corner. Hold still for a moment at the end (or hold Shift) and it snaps to a perfect square, circle, equilateral triangle or a line in 15° steps. S again switches to the next shape
+- Shapes are ordinary strokes: the eraser can remove parts of them, and they are saved like everything else
+- Pen side button / eraser end: pressing it in the middle of a stroke now switches to erasing, and while the pen hovers with the button held, the eraser circle shows what will be erased
+- Personal settings: new "Pen test" that shows whether the browser reports the pen and its side button
+
 ## 1.5.1
 - App Store listing: new screenshots (editor with markup, text fields, tablet with pen mode, settings). No code changes
 

@@ -79,5 +79,21 @@
 	"Text": "Testo",
 	"Done": "Fatto",
 	"Delete": "Elimina",
-	"Type here …": "Scrivi qui …"
+	"Type here …": "Scrivi qui …",
+	"Arrow": "Freccia",
+	"Check whether this browser reports your pen and its side button. Hold the side button and touch the box, or hover over it with the button held.": "Verifica se questo browser rileva la tua penna e il suo tasto laterale. Tieni premuto il tasto laterale e tocca il riquadro, oppure passaci sopra con il tasto premuto.",
+	"Double arrow": "Doppia freccia",
+	"Ellipse": "Ellisse",
+	"Finger": "Dito",
+	"Hold still at the end for a perfect square, circle or straight line.": "Resta fermo alla fine per ottenere un quadrato, un cerchio o una linea retta perfetti.",
+	"Line": "Linea",
+	"Mouse": "Mouse",
+	"No pen detected yet.": "Nessuna penna rilevata finora.",
+	"Pen and side button detected: the side button erases in Zeichenbrett.": "Penna e tasto laterale rilevati: il tasto laterale cancella in Zeichenbrett.",
+	"Pen detected, but no side button so far. Hold the side button while touching or hovering.": "Penna rilevata, ma nessun tasto laterale finora. Tieni premuto il tasto laterale mentre tocchi o passi sopra.",
+	"Pen test": "Test della penna",
+	"Rectangle": "Rettangolo",
+	"Shapes": "Forme",
+	"Touch here with the pen": "Tocca qui con la penna",
+	"Triangle": "Triangolo"
 }

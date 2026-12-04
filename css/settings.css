@@ -6,3 +6,12 @@
 .zeichenbrett-settings .zeichenbrett-status:empty { display: none; }
 .zeichenbrett-settings .zeichenbrett-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .zeichenbrett-settings .zeichenbrett-actions .zeichenbrett-status { margin-top: 0; }
+.zeichenbrett-pentest-box {
+	display: flex; align-items: center; justify-content: center; height: 180px; max-width: 560px;
+	border: 2px dashed var(--color-border-dark, #999); border-radius: var(--border-radius-large, 10px);
+	color: var(--color-text-maxcontrast, #767676); touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.zeichenbrett-pentest-result { margin-top: 8px; font-weight: bold; }
+.zeichenbrett-pentest-result.success { color: var(--color-success-text, #2d7b41); }
+.zeichenbrett-pentest-log { max-width: 560px; font-family: monospace; margin-top: 8px; font-size: 12px; white-space: pre; overflow-x: auto; }
+.zeichenbrett-pentest-log:empty { display: none; }

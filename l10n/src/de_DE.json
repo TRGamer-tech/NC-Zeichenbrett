@@ -79,5 +79,21 @@
 	"Text": "Text",
 	"Done": "Fertig",
 	"Delete": "Löschen",
-	"Type here …": "Hier tippen …"
+	"Type here …": "Hier tippen …",
+	"Arrow": "Pfeil",
+	"Check whether this browser reports your pen and its side button. Hold the side button and touch the box, or hover over it with the button held.": "Prüfen Sie, ob dieser Browser Ihren Stift und seine Seitentaste meldet. Halten Sie die Seitentaste gedrückt und berühren Sie das Feld oder schweben Sie mit gedrückter Taste darüber.",
+	"Double arrow": "Doppelpfeil",
+	"Ellipse": "Ellipse",
+	"Finger": "Finger",
+	"Hold still at the end for a perfect square, circle or straight line.": "Am Ende kurz stillhalten für ein perfektes Quadrat, einen Kreis oder eine gerade Linie.",
+	"Line": "Linie",
+	"Mouse": "Maus",
+	"No pen detected yet.": "Noch kein Stift erkannt.",
+	"Pen and side button detected: the side button erases in Zeichenbrett.": "Stift und Seitentaste erkannt: Die Seitentaste radiert in Zeichenbrett.",
+	"Pen detected, but no side button so far. Hold the side button while touching or hovering.": "Stift erkannt, aber noch keine Seitentaste. Halten Sie die Seitentaste gedrückt, während Sie berühren oder darüber schweben.",
+	"Pen test": "Stifttest",
+	"Rectangle": "Rechteck",
+	"Shapes": "Formen",
+	"Touch here with the pen": "Hier mit dem Stift berühren",
+	"Triangle": "Dreieck"
 }

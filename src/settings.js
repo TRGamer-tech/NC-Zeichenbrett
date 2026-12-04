@@ -58,8 +58,47 @@ function init(root) {
 	saved = new Map(fields.map((f) => [f, valueOf(f)]))
 }
 
+// Pen test: shows what the browser reports for pen, side button and eraser end
+function initPenTest(root) {
+	const box = root.querySelector('.zeichenbrett-pentest-box')
+	const result = root.querySelector('.zeichenbrett-pentest-result')
+	const log = root.querySelector('.zeichenbrett-pentest-log')
+	const lines = []
+	let pen = false
+	let button = false
+	let last = ''
+	const kind = { pen: t('Pen'), touch: t('Finger'), mouse: t('Mouse') }
+	const render = () => {
+		result.textContent = !pen
+			? t('No pen detected yet.')
+			: button ? t('Pen and side button detected: the side button erases in Zeichenbrett.') : t('Pen detected, but no side button so far. Hold the side button while touching or hovering.')
+		result.classList.toggle('success', pen && button)
+	}
+	const show = (e) => {
+		if (e.pointerType === 'pen') pen = true
+		if (e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & (2 | 32)))) button = true
+		const line = `${e.type.padEnd(12)} ${(kind[e.pointerType] || e.pointerType || '-').padEnd(7)} button=${e.button} buttons=${e.buttons}` + (e.pressure !== undefined ? ` pressure=${e.pressure.toFixed(2)}` : '')
+		// moves only when something changed, so the log stays readable
+		if (e.type === 'pointermove' && line.replace('pointermove', '') === last) return
+		last = line.replace(e.type, '')
+		lines.unshift(line)
+		lines.length = Math.min(lines.length, 12)
+		log.textContent = lines.join('\n')
+		render()
+	}
+	for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'contextmenu', 'auxclick']) {
+		box.addEventListener(type, (e) => {
+			if (type === 'contextmenu' || type === 'pointerdown') e.preventDefault()
+			show(e)
+		})
+	}
+	render()
+}
+
 function start() {
 	document.querySelectorAll('.zeichenbrett-settings').forEach(init)
+	const pt = document.getElementById('zeichenbrett-pentest')
+	if (pt) initPenTest(pt)
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start)
 else start()

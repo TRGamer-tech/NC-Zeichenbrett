@@ -7,7 +7,7 @@ import css from './editor.css'
 import { ICONS } from './icons.js'
 import { Model } from './model.js'
 import { Viewer } from './viewer.js'
-import { Tools, TOOLS } from './tools.js'
+import { Tools, TOOLS, SHAPES } from './tools.js'
 import { setPdfWorker, openPdf, exportPdf, pdfSource } from './pdfdoc.js'
 import { openImage, exportImage, imageSource, renderBase, defaultImageState, cssFilter } from './imagedoc.js'
 import { t } from '../l10n.js'
@@ -22,6 +22,7 @@ const COLORS = ['#000000', '#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5'
 const SIZES = {
 	pen: { key: 'width', values: [2, 4, 8] },
 	marker: { key: 'markerWidth', values: [10, 20, 36] },
+	shape: { key: 'width', values: [2, 4, 8] }, // shapes use the pen width
 	eraser: { key: 'eraserSize', values: [12, 30, 70] },
 	text: { key: 'fontSize', values: [14, 22, 36] },
 }
@@ -33,7 +34,7 @@ let styleInjected = false
 let current = null
 
 function loadSettings() {
-	const d = { tool: 'pen', color: '#e53935', width: 4, markerWidth: 20, eraserSize: 30, fontSize: 22, fingerMode: 'auto', penSeen: false }
+	const d = { tool: 'pen', shape: 'rect', color: '#e53935', width: 4, markerWidth: 20, eraserSize: 30, fontSize: 22, fingerMode: 'auto', penSeen: false }
 	try { return { ...d, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') } } catch (e) { return d }
 }
 function storeSettings(s) {
@@ -90,6 +91,7 @@ class Editor {
 	constructor(node, io) {
 		this.settings = loadSettings()
 		if (!TOOLS[this.settings.tool]) this.settings.tool = 'pen'
+		if (!SHAPES[this.settings.shape]) this.settings.shape = 'rect'
 		this.io = io
 		this.isPdf = io.mime === 'application/pdf'
 		this.model = new Model()
@@ -162,7 +164,14 @@ class Editor {
 			this.fingerBtn.append(this.fingerLabel)
 		}
 		const tools = h('div', { class: 'zb-group' }, Object.keys(TOOLS).map((tool) => {
-			const b = iconBtn(tool, `${TOOLS[tool].label()} (${TOOLS[tool].key.toUpperCase()})`, () => this.setTool(tool))
+			const title = `${TOOLS[tool].label()} (${TOOLS[tool].key.toUpperCase()})`
+			const b = tool === 'shape'
+				? iconBtn(s.shape, title, () => { this.setTool('shape'); this.toggleShapeMenu() }, { class: 'zb-shapebtn' })
+				: iconBtn(tool, title, () => this.setTool(tool))
+			if (tool === 'shape') {
+				b.setAttribute('aria-haspopup', 'menu')
+				b.append(h('span', { class: 'zb-caret', 'aria-hidden': 'true' }))
+			}
 			this.toolButtons[tool] = b
 			// finger mode switch sits right next to the pen
 			return tool === 'pen' && this.fingerBtn ? [b, this.fingerBtn] : b
@@ -255,6 +264,43 @@ class Editor {
 		this.textField?.close(true)
 	}
 
+	// ============================================================ shapes
+	toggleShapeMenu(force) {
+		const open = force ?? !this.shapeMenu
+		if (!open) {
+			this.shapeMenu?.remove()
+			this.shapeMenu = null
+			document.removeEventListener('pointerdown', this._shapeMenuOutside, true)
+			return
+		}
+		if (this.shapeMenu) return
+		const btn = this.toolButtons.shape
+		this.shapeMenu = h('div', { class: 'zb-shapemenu', role: 'menu', 'aria-label': t('Shapes') },
+			Object.entries(SHAPES).map(([shape, label]) => {
+				const b = iconBtn(shape, label(), () => { this.setShape(shape); this.toggleShapeMenu(false) }, { class: shape === this.settings.shape ? 'zb-active' : '' })
+				b.setAttribute('role', 'menuitem')
+				return b
+			}),
+			h('div', { class: 'zb-shapehint' }, t('Hold still at the end for a perfect square, circle or straight line.')))
+		this.root.append(this.shapeMenu)
+		const r = btn.getBoundingClientRect()
+		const w = this.shapeMenu.offsetWidth
+		this.shapeMenu.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left)) + 'px'
+		this.shapeMenu.style.top = r.bottom + 4 + 'px'
+		this._shapeMenuOutside = (e) => {
+			if (!this.shapeMenu?.contains(e.target) && !btn.contains(e.target)) this.toggleShapeMenu(false)
+		}
+		document.addEventListener('pointerdown', this._shapeMenuOutside, true)
+	}
+
+	setShape(shape) {
+		this.settings.shape = shape
+		const btn = this.toolButtons.shape
+		btn.querySelector('svg')?.remove()
+		btn.insertAdjacentHTML('afterbegin', ICONS[shape])
+		this.setTool('shape')
+	}
+
 	updateFingerUI() {
 		if (!this.fingerBtn) return
 		const penMode = !this.tools.fingerDraws()
@@ -344,7 +390,7 @@ class Editor {
 		if (mod && k === 'y') { e.preventDefault(); this.commitText(); this.model.redo(); return }
 		if (mod) return
 		if (e.key === ' ') { e.preventDefault(); this.tools.spaceDown = true; this.tools.updateCursor(); return }
-		if (e.key === 'Escape') { this.close(); return }
+		if (e.key === 'Escape') { if (this.shapeMenu) this.toggleShapeMenu(false); else this.close(); return }
 		if (e.key === '+' || e.key === '=') { this.viewer.zoomBy(1.25); return }
 		if (e.key === '-') { this.viewer.zoomBy(1 / 1.25); return }
 		if (e.key === '0') { this.viewer.fit('width'); return }
@@ -355,7 +401,11 @@ class Editor {
 			return
 		}
 		const hit = Object.entries(TOOLS).find(([, v]) => v.key === k)
-		if (hit) this.setTool(hit[0])
+		if (hit?.[0] === 'shape' && this.settings.tool === 'shape') {
+			// S again: next shape
+			const names = Object.keys(SHAPES)
+			this.setShape(names[(names.indexOf(this.settings.shape) + 1) % names.length])
+		} else if (hit) this.setTool(hit[0])
 		if (k >= '1' && k <= '3') this.setSize(Number(k) - 1)
 	}
 
@@ -488,6 +538,7 @@ class Editor {
 	}
 
 	destroy() {
+		if (this.shapeMenu) this.toggleShapeMenu(false)
 		window.removeEventListener('keydown', this._key, true)
 		window.removeEventListener('keyup', this._keyUp, true)
 		window.removeEventListener('beforeunload', this._unload)

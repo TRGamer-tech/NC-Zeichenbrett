@@ -15,12 +15,13 @@ Zeichenbrett fixes exactly that and stays out of your way:
 - **Draw anywhere.** Strokes are never selectable boxes. Where you put the pen down, it draws.
 - **Pen, highlighter, eraser.** The eraser removes exactly what it touches, even just part of a line.
 - **Text fields.** With the text tool, tap to add a text field, tap one to edit its text, colour or size, drag it to move it. Only the text tool can grab text fields, so drawing never moves them. In PDFs they become real, searchable text.
+- **Shapes.** Rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end of the drag and the shape snaps to a perfect square, circle, equilateral triangle or a line in 15° steps.
 - **Colors that work**, three line widths, undo and redo.
 - **Save, or save as copy, at any time**, as often as you like, also after you have already saved.
 - **Fast.** Opens in a fraction of a second (pdf-lib is only loaded when saving). Pages render on demand and stay sharp at any zoom, even on large CAD plans: when zooming in, only the visible part is re-rendered, and only the drawing operations inside it are executed.
 - **Stays editable.** The drawing is stored inside the file, so you can reopen it and keep drawing or erasing without anything being burnt in twice. In PDFs it is also a real PDF layer (Optional Content Group) that other PDF programs can show or hide.
 - **Can be the default viewer** for PDF, PNG and JPEG. Admins set the default, every user can override it in their personal settings. This works even with `files_pdfviewer` enabled.
-- **Pen aware.** Once you use a pen (S Pen, Surface Pen, Lenovo/Wacom pens, Apple Pencil), one finger scrolls and only the pen draws, with palm rejection. The pen's side button or eraser end erases. A toolbar switch lets the finger draw again. On phones without a pen, one finger draws and two fingers zoom and pan.
+- **Pen aware.** Once you use a pen (S Pen, Surface Pen, Lenovo/Wacom pens, Apple Pencil), one finger scrolls and only the pen draws, with palm rejection. The pen's side button or eraser end erases, also when pressed mid-stroke, and while hovering with the button held the eraser circle shows what will go. *Personal settings → Zeichenbrett → Pen test* shows whether your browser reports the side button at all. A toolbar switch lets the finger draw again. On phones without a pen, one finger draws and two fingers zoom and pan.
 - **Translated** into German (informal and formal), French and Italian.
 
 Supports Nextcloud 31 to 35.
@@ -32,12 +33,13 @@ Supports Nextcloud 31 to 35.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| P / M / E / T | Pen / highlighter / eraser / text | Ctrl+Z / Ctrl+Y | Undo / redo |
+| P / M / S / E / T | Pen / highlighter / shapes / eraser / text | Ctrl+Z / Ctrl+Y | Undo / redo |
 | 1 / 2 / 3 | Thin / medium / thick | Ctrl+S | Save |
-| Shift (hold) | Straight line | Ctrl+Shift+S | Save as copy |
+| Shift (hold) | Straight line, perfect shape | Ctrl+Shift+S | Save as copy |
 | Space or right mouse (hold) | Pan | Ctrl+wheel, + / - / 0 | Zoom |
 | Page Up / Down | Previous / next page | Esc | Close |
 | Ctrl+Enter (text field) | Done | Esc (text field) | Cancel |
+| S (shape tool active) | Next shape | | |
 
 ## Mobile apps (Android, iOS)
 

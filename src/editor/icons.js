@@ -10,6 +10,8 @@ export const ICONS = {
 	arrow: s('<path d="M5 19 19 5"/><path d="M10 5h9v9"/>'),
 	rect: s('<rect x="4" y="5" width="16" height="14" rx="1"/>'),
 	ellipse: s('<ellipse cx="12" cy="12" rx="9" ry="7"/>'),
+	triangle: s('<path d="M12 4 21 19H3Z"/>'),
+	doubleArrow: s('<path d="M5 19 19 5"/><path d="M10 5h9v9"/><path d="M14 19H5v-9"/>'),
 	text: s('<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>'),
 	eraser: s('<path d="m7 21-4.3-4.3a1.5 1.5 0 0 1 0-2.1l10-10a1.5 1.5 0 0 1 2.1 0l5.6 5.6a1.5 1.5 0 0 1 0 2.1L12 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>'),
 	pan: s('<path d="M18 11V6a2 2 0 0 0-4 0v0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/>'),

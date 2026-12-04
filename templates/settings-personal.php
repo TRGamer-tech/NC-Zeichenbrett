@@ -40,3 +40,10 @@ $types = [
 		<span class="zeichenbrett-status msg" aria-live="polite"></span>
 	</p>
 </div>
+<div id="zeichenbrett-pentest" class="section">
+	<h2><?php p($l->t('Pen test')); ?></h2>
+	<p class="settings-hint"><?php p($l->t('Check whether this browser reports your pen and its side button. Hold the side button and touch the box, or hover over it with the button held.')); ?></p>
+	<div class="zeichenbrett-pentest-box" tabindex="0"><?php p($l->t('Touch here with the pen')); ?></div>
+	<p class="zeichenbrett-pentest-result" aria-live="polite"></p>
+	<pre class="zeichenbrett-pentest-log"></pre>
+</div>

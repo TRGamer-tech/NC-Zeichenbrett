@@ -79,5 +79,21 @@
 	"Text": "Texte",
 	"Done": "Terminé",
 	"Delete": "Supprimer",
-	"Type here …": "Saisissez ici …"
+	"Type here …": "Saisissez ici …",
+	"Arrow": "Flèche",
+	"Check whether this browser reports your pen and its side button. Hold the side button and touch the box, or hover over it with the button held.": "Vérifiez si ce navigateur détecte votre stylet et son bouton latéral. Maintenez le bouton latéral et touchez la zone, ou survolez-la avec le bouton enfoncé.",
+	"Double arrow": "Double flèche",
+	"Ellipse": "Ellipse",
+	"Finger": "Doigt",
+	"Hold still at the end for a perfect square, circle or straight line.": "Restez immobile à la fin pour obtenir un carré, un cercle ou une ligne droite parfaits.",
+	"Line": "Ligne",
+	"Mouse": "Souris",
+	"No pen detected yet.": "Aucun stylet détecté pour l’instant.",
+	"Pen and side button detected: the side button erases in Zeichenbrett.": "Stylet et bouton latéral détectés : le bouton latéral gomme dans Zeichenbrett.",
+	"Pen detected, but no side button so far. Hold the side button while touching or hovering.": "Stylet détecté, mais pas encore de bouton latéral. Maintenez le bouton latéral enfoncé en touchant ou en survolant.",
+	"Pen test": "Test du stylet",
+	"Rectangle": "Rectangle",
+	"Shapes": "Formes",
+	"Touch here with the pen": "Touchez ici avec le stylet",
+	"Triangle": "Triangle"
 }

@@ -14,12 +14,13 @@
 * **Draw anywhere:** strokes are never selectable boxes, so putting the pen down always draws. No more old lines that move when you start a new one on top of them.
 * **Pen, highlighter and an eraser** that removes exactly what it touches, even parts of a line
 * **Text fields** you can add, edit, move and remove at any time; in PDFs they are real, searchable text
+* **Shapes:** rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end and it snaps to a perfect square, circle or straight line
 * **Colors that just work,** three line widths, undo and redo
 * **Save or save as copy, at any time,** as often as you like, also after saving
 * **Fast:** opens in a fraction of a second, pages are rendered on demand and stay sharp at any zoom level
 * **Stays editable:** your drawing is stored inside the file. Re-open it to keep drawing or erasing, nothing gets burnt in twice. In PDFs the drawing is also a real PDF layer that other PDF programs can show or hide.
 * **Can be the default viewer** for PDF, PNG and JPEG files: administrators choose the default, users can override it in their personal settings.
-* Pen aware: once a stylus is used, one finger scrolls and only the pen draws, with palm rejection
+* Pen aware: once a stylus is used, one finger scrolls and only the pen draws, with palm rejection. The side button or eraser end erases
 * Works in the Nextcloud mobile apps: available under "Edit" in the file menu
 
 Open a file from the "…" menu with **Draw & annotate**, or simply click it if Zeichenbrett is set as default.]]></description>
@@ -28,16 +29,17 @@ Open a file from the "…" menu with **Draw & annotate**, or simply click it if 
 * **Überall zeichnen:** Striche sind nie auswählbare Rahmen. Wo du den Stift ansetzt, wird gezeichnet. Keine alten Linien mehr, die sich verschieben, wenn du darauf neu ansetzt.
 * **Stift, Textmarker und Radierer,** der genau das entfernt, was er berührt, auch nur Teile einer Linie
 * **Textfelder,** die du jederzeit hinzufügen, bearbeiten, verschieben und entfernen kannst; in PDFs sind sie echter, durchsuchbarer Text
+* **Formen:** Rechteck, Ellipse, Dreieck, Linie, Pfeil und Doppelpfeil. Am Ende kurz stillhalten, und es wird ein perfektes Quadrat, ein Kreis oder eine gerade Linie
 * **Farben, die einfach funktionieren,** drei Strichstärken, Rückgängig und Wiederholen
 * **Speichern oder als Kopie speichern, jederzeit,** so oft du willst, auch nach dem Speichern
 * **Schnell:** öffnet in Sekundenbruchteilen, Seiten werden bei Bedarf gerendert und bleiben bei jedem Zoom scharf
 * **Bleibt bearbeitbar:** Die Zeichnung wird in der Datei gespeichert. Erneut öffnen und weiterzeichnen oder radieren, nichts wird doppelt eingebrannt. In PDFs ist sie zusätzlich eine echte PDF-Ebene.
 * **Kann Standard-Ansicht sein** für PDF-, PNG- und JPEG-Dateien: Die Administration legt den Standard fest, Benutzer können ihn in den persönlichen Einstellungen ändern.
-* Stift-tauglich: Sobald ein Stift benutzt wird, scrollt der Finger und nur der Stift zeichnet, mit Handballenerkennung
+* Stift-tauglich: Sobald ein Stift benutzt wird, scrollt der Finger und nur der Stift zeichnet, mit Handballenerkennung. Die Seitentaste oder das Radierende radiert
 * Funktioniert in den Nextcloud-Apps für Android und iOS: unter „Bearbeiten“ im Dateimenü
 
 Öffne eine Datei über das „…“-Menü mit **Zeichnen & bearbeiten**, oder klicke sie einfach an, wenn Zeichenbrett als Standard eingestellt ist.]]></description>
-	<version>1.5.1</version>
+	<version>1.6.0</version>
 	<licence>agpl</licence>
 	<author homepage="https://github.com/TRGamer-tech">TRGamer-tech</author>
 	<namespace>Zeichenbrett</namespace>

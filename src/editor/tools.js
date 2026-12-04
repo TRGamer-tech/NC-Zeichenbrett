@@ -4,6 +4,9 @@
 // the pen down always draws a new stroke (no hitboxes that grab and move old lines).
 //
 //   pen / marker : draw (hold Shift for a straight line)
+//   shape        : line, arrow, double arrow, rectangle, ellipse, triangle (drag from corner to corner).
+//                  Hold still for a moment (or hold Shift) and it snaps: square, circle, equilateral
+//                  triangle, lines in 15° steps
 //   eraser       : removes only what it touches, on all drawings
 //   text         : tap = new text field or edit an existing one, drag a text field = move it.
 //                  Text fields can only be grabbed with this tool, never while drawing.
@@ -12,6 +15,8 @@
 // Stylus devices (S Pen, Surface Pen, Lenovo/Wacom pens, Apple Pencil: all report
 // pointerType "pen"): once a pen has been used, one finger pans and only the pen draws
 // (remembered per device). settings.fingerMode = 'auto' | 'draw' | 'scroll'.
+// The pen's side (barrel) button or eraser end erases, also when pressed in the middle of a
+// stroke; while the pen hovers with the button held, the eraser circle shows what will go.
 
 import { uid } from './model.js'
 import { simplify, eraseStrokePartially, itemHit, textCorners } from './geometry.js'
@@ -21,11 +26,27 @@ import { t } from '../l10n.js'
 export const TOOLS = {
 	pen: { label: () => t('Pen'), key: 'p' },
 	marker: { label: () => t('Highlighter'), key: 'm' },
+	shape: { label: () => t('Shapes'), key: 's' },
 	eraser: { label: () => t('Eraser'), key: 'e' },
 	text: { label: () => t('Text'), key: 't' },
 }
 
+export const SHAPES = {
+	rect: () => t('Rectangle'),
+	ellipse: () => t('Ellipse'),
+	triangle: () => t('Triangle'),
+	line: () => t('Line'),
+	arrow: () => t('Arrow'),
+	doubleArrow: () => t('Double arrow'),
+}
+
 const TAP_SLOP = 8 // px a tap may move before it counts as a drag
+const HOLD_MS = 1000 // holding still this long while drawing a shape makes it "perfect"
+const HOLD_SLOP = 6 // px the pointer may wobble while holding still
+const PEN_ERASE_BUTTONS = 2 | 32 // barrel button, eraser end
+
+/** pen side button / eraser end pressed? (button 2 / 5 on down, bitmask 2 / 32 always) */
+const penErases = (e) => e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & PEN_ERASE_BUTTONS) !== 0)
 
 export class Tools {
 	constructor(viewer, model, settings, hooks = {}) {
@@ -152,7 +173,7 @@ export class Tools {
 		}
 		// Pen side (barrel) button or eraser end (Surface Pen, Lenovo/Wacom pens, S Pen):
 		// browsers report them as button 2 / 5 or only in the `buttons` bitmask (2 / 32).
-		const penEraser = isPen && (e.button === 2 || e.button === 5 || (e.buttons & (2 | 32)) !== 0)
+		const penEraser = penErases(e)
 		if (e.button !== 0 && !penEraser) return
 
 		const pt = this.v.toDoc(e.clientX, e.clientY)
@@ -169,6 +190,11 @@ export class Tools {
 			return
 		}
 		if (!pt.inside) return
+		if (this.s.tool === 'shape') {
+			this.action = { type: 'shape', id: e.pointerId, page: pt.page, shape: this.s.shape, a: [pt.x, pt.y], b: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType }
+			this.armHold(this.action, e.clientX, e.clientY)
+			return
+		}
 		this.action = { type: 'draw', id: e.pointerId, page: pt.page, tool: this.s.tool, pts: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType }
 		this.v.requestLive()
 	}
@@ -177,12 +203,24 @@ export class Tools {
 		if (this.action) this.v.interacting()
 		const p = this.pointers.get(e.pointerId)
 		if (p) { p.x = e.clientX; p.y = e.clientY }
-		if (e.pointerType !== 'touch' && this.s.tool === 'eraser') {
+		// eraser circle: eraser tool, or the pen with its side button held (also while hovering)
+		const penErase = penErases(e)
+		if (e.pointerType !== 'touch' && (this.s.tool === 'eraser' || penErase || (this.action?.type === 'erase' && this.action.id === e.pointerId))) {
 			this.hover = { x: e.clientX, y: e.clientY }
 			this.v.requestLive()
+		} else if (this.hover && e.pointerType !== 'touch') {
+			this.hover = null
+			this.v.requestLive()
 		}
-		const a = this.action
+		let a = this.action
 		if (!a) return
+		// side button pressed in the middle of a stroke / shape: drop it and erase from here on
+		if (penErase && a.id === e.pointerId && (a.type === 'draw' || a.type === 'shape')) {
+			this.cancelAction()
+			const pt = this.v.toDoc(e.clientX, e.clientY, a.page)
+			this.model.beginGesture()
+			a = this.action = { type: 'erase', id: e.pointerId, page: a.page, lx: pt.x, ly: pt.y, pointerType: e.pointerType }
+		}
 		if (a.type === 'pinch') {
 			const two = this.touches().slice(0, 2)
 			if (two.length < 2) return
@@ -227,6 +265,14 @@ export class Tools {
 			this.v.requestLive()
 			return
 		}
+		if (a.type === 'shape') {
+			const pt = this.v.toDoc(e.clientX, e.clientY, a.page)
+			a.b = [pt.x, pt.y]
+			a.shift = e.shiftKey
+			if (!a.perfect && Math.hypot(e.clientX - a.hx, e.clientY - a.hy) > HOLD_SLOP) this.armHold(a, e.clientX, e.clientY)
+			this.v.requestLive()
+			return
+		}
 		const evs = e.getCoalescedEvents?.() || []
 		for (const ev of (evs.length ? evs : [e])) {
 			const pt = this.v.toDoc(ev.clientX, ev.clientY, a.page)
@@ -266,6 +312,11 @@ export class Tools {
 				else if (a.pt.inside) this.hooks.onTextTap?.(null, a.pt)
 			}
 		}
+		else if (a.type === 'shape') {
+			clearTimeout(a.holdTimer)
+			const it = e.type !== 'pointercancel' && this.buildShape(a)
+			if (it) this.model.addItem(it)
+		}
 		else if (a.type === 'draw' && e.type !== 'pointercancel') {
 			const it = this.buildItem(a)
 			if (it) this.model.addItem(it)
@@ -274,6 +325,7 @@ export class Tools {
 	}
 
 	cancelAction() {
+		clearTimeout(this.action?.holdTimer)
 		if (this.action?.type === 'erase') this.model.endGesture()
 		if (this.action?.type === 'text' && this.action.moved && this.action.layer) this.model.endGesture()
 		this.action = null
@@ -297,6 +349,86 @@ export class Tools {
 			opacity: marker ? 0.4 : 1,
 			blend: marker ? 'multiply' : undefined,
 			cap: marker ? 'butt' : 'round',
+		}
+	}
+
+	/** (re)start the "hold still" timer of a shape gesture at client point (x, y) */
+	armHold(a, x, y) {
+		clearTimeout(a.holdTimer)
+		a.hx = x; a.hy = y
+		a.holdTimer = setTimeout(() => {
+			if (this.action !== a || a.perfect) return
+			// only once the shape has a size: holding at the start point does nothing
+			if (Math.hypot(a.b[0] - a.a[0], a.b[1] - a.a[1]) < this.docLen(10)) return
+			a.perfect = true
+			try { navigator.vibrate?.(15) } catch (e) { /* not allowed */ }
+			this.v.requestLive()
+		}, HOLD_MS)
+	}
+
+	/**
+	 * Shape item from a shape gesture. Shapes are ordinary strokes (one or more paths), so the
+	 * eraser, undo, saving and the PDF export need nothing special. They are built in screen
+	 * orientation, so a rectangle stays upright on rotated PDF pages.
+	 */
+	buildShape(a) {
+		const [x0, y0] = a.a
+		const { ux, uy, vx, vy } = this.v.screenAxes(a.page)
+		const ddx = a.b[0] - x0; const ddy = a.b[1] - y0
+		let dx = ddx * ux + ddy * uy // drag vector in screen directions, document units
+		let dy = ddx * vx + ddy * vy
+		if (Math.hypot(dx, dy) < this.docLen(2)) return null
+		const perfect = a.perfect || a.shift
+		const sgn = (v) => (v < 0 ? -1 : 1)
+		const width = this.docLen(this.s.width)
+		const toDoc = (sx, sy) => [x0 + sx * ux + sy * vx, y0 + sx * uy + sy * vy]
+		const path = (pts) => pts.flatMap(([sx, sy]) => toDoc(sx, sy))
+		// closed outline: run over the first corner once more so the joint looks like the others
+		const closed = (pts) => path([...pts, pts[0], pts[1]])
+		const head = (tx, ty, fx, fy) => {
+			const len = Math.hypot(tx - fx, ty - fy)
+			const hl = Math.min(len * 0.45, Math.max(width * 4, this.docLen(14)))
+			const ang = Math.atan2(ty - fy, tx - fx)
+			const w = Math.PI / 7
+			return path([
+				[tx - hl * Math.cos(ang - w), ty - hl * Math.sin(ang - w)],
+				[tx, ty],
+				[tx - hl * Math.cos(ang + w), ty - hl * Math.sin(ang + w)],
+			])
+		}
+		let paths
+		switch (a.shape) {
+		case 'rect': {
+			if (perfect) { const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = sgn(dx) * m; dy = sgn(dy) * m }
+			paths = [closed([[0, 0], [dx, 0], [dx, dy], [0, dy]])]
+			break
+		}
+		case 'ellipse': {
+			if (perfect) { const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = sgn(dx) * m; dy = sgn(dy) * m }
+			const cx = dx / 2; const cy = dy / 2; const rx = Math.abs(dx) / 2; const ry = Math.abs(dy) / 2
+			const n = 96
+			const pts = []
+			for (let i = 0; i < n; i++) pts.push([cx + rx * Math.cos(i / n * 2 * Math.PI), cy + ry * Math.sin(i / n * 2 * Math.PI)])
+			paths = [closed(pts)]
+			break
+		}
+		case 'triangle': {
+			if (perfect) dy = sgn(dy) * Math.abs(dx) * Math.sqrt(3) / 2
+			// the tip always points up on the screen
+			const l = Math.min(0, dx); const r = Math.max(0, dx); const top = Math.min(0, dy); const bottom = Math.max(0, dy)
+			paths = [closed([[(l + r) / 2, top], [r, bottom], [l, bottom]])]
+			break
+		}
+		default: { // line, arrow, doubleArrow
+			if (perfect) [dx, dy] = snapLine(0, 0, dx, dy)
+			paths = [path([[0, 0], [dx, dy]])]
+			if (a.shape === 'arrow' || a.shape === 'doubleArrow') paths.push(head(dx, dy, 0, 0))
+			if (a.shape === 'doubleArrow') paths.push(head(0, 0, dx, dy))
+		}
+		}
+		return {
+			id: uid(), type: 'stroke', page: a.page, tool: 'pen', shape: a.shape, paths,
+			color: this.s.color, width, opacity: 1, cap: 'round',
 		}
 	}
 
@@ -326,12 +458,15 @@ export class Tools {
 
 	drawLive(ctx) {
 		const a = this.action
-		if (a?.type === 'draw') {
-			this.v.clipToPage(ctx, a.page)
-			drawItem(ctx, this.buildItem(a), this.v.deviceMatrix(a.page))
+		if (a?.type === 'draw' || a?.type === 'shape') {
+			const it = a.type === 'draw' ? this.buildItem(a) : this.buildShape(a)
+			if (it) {
+				this.v.clipToPage(ctx, a.page)
+				drawItem(ctx, it, this.v.deviceMatrix(a.page))
+			}
 		}
 		if (this.s.tool === 'text') this.drawTextFrames(ctx)
-		if (this.s.tool === 'eraser' && this.hover) {
+		if (this.hover) {
 			const r = this.v.overlay.getBoundingClientRect()
 			const d = this.v.dpr
 			ctx.setTransform(1, 0, 0, 1, 0, 0)
