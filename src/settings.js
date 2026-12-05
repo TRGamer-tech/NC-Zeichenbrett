@@ -75,20 +75,24 @@ function initPenTest(root) {
 		result.classList.toggle('success', pen && button)
 	}
 	const down = new Set()
+	let lastHoverButton = -Infinity
 	const show = (e) => {
 		if (e.type === 'pointerdown') down.add(e.pointerId)
 		if (e.type === 'pointerup' || e.type === 'pointercancel') down.delete(e.pointerId)
 		if (e.pointerType === 'pen') pen = true
 		// standard: button 2 / 5, buttons 2 / 32. Samsung S Pen: buttons=1 on moves without a pointerdown
-		const samsung = e.pointerType === 'pen' && e.type === 'pointermove' && (e.buttons & 1) && !down.has(e.pointerId)
+		// and touching the screen with the button held right after that: a plain pointerdown
+		const samsung = e.pointerType === 'pen' && ((e.type === 'pointermove' && (e.buttons & 1) && !down.has(e.pointerId))
+			|| (e.type === 'pointerdown' && performance.now() - lastHoverButton < 200))
+		if (samsung && e.type === 'pointermove') lastHoverButton = performance.now()
 		const side = e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & (2 | 32)) || samsung)
 		if (side) button = true
 		const line = `${e.type.padEnd(12)} ${(kind[e.pointerType] || e.pointerType || '-').padEnd(7)} button=${e.button} buttons=${e.buttons}` + (e.pressure !== undefined ? ` pressure=${e.pressure.toFixed(2)}` : '') + (side ? '  <' : '')
 		// moves only when something changed, so the log stays readable
 		if (e.type === 'pointermove' && line.replace('pointermove', '') === last) return
 		last = line.replace(e.type, '')
-		lines.unshift(line)
-		lines.length = Math.min(lines.length, 12)
+		lines.push(line)
+		if (lines.length > 20) lines.shift()
 		log.textContent = lines.join('\n')
 		render()
 	}

@@ -4,6 +4,10 @@
 -->
 # Changelog
 
+## 1.7.1
+- Samsung S Pen: the side button now also erases when the pen touches the screen, not only while it hovers. Samsung reports that touch as an ordinary pen contact, so a contact that follows the hover with the button held keeps erasing until the pen lifts
+- Pen test: the log now reads from top to bottom, keeps the last 20 events and marks such a Samsung touch as side button
+
 ## 1.7.0
 - Shapes can be moved and resized after drawing. A new shape is selected right away; with the shape tool, tap the outline of an older shape to select it
 - Only the handles change a shape: the corner handles resize it (a perfect square or circle stays perfect), the round grip above it moves it, lines and arrows have a handle at each end. Any drag that does not start on a handle draws a new shape, also inside a selected one, so shapes never move by accident
