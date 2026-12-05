@@ -54,6 +54,7 @@
         "PNG images": "Images PNG",
         "Parent folder": "Dossier parent",
         "Pen": "Stylo",
+        "Pen and side button detected (Samsung): click the side button while the pen hovers to switch between pen and eraser.": "Stylet et bouton latéral détectés (Samsung) : cliquez sur le bouton latéral pendant que le stylet survole l'écran pour passer du stylet à la gomme et inversement.",
         "Pen and side button detected: the side button erases in Zeichenbrett.": "Stylet et bouton latéral détectés : le bouton latéral gomme dans Zeichenbrett.",
         "Pen detected, but no side button so far. Hold the side button while touching or hovering.": "Stylet détecté, mais pas encore de bouton latéral. Maintenez le bouton latéral enfoncé en touchant ou en survolant.",
         "Pen detected: your finger now scrolls and zooms, only the pen draws.": "Stylet détecté : le doigt fait maintenant défiler et zoome, seul le stylet dessine.",

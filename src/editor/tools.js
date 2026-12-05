@@ -21,16 +21,12 @@
 // (remembered per device). settings.fingerMode = 'auto' | 'draw' | 'scroll'.
 // The pen's side (barrel) button or eraser end erases, also when pressed in the middle of a
 // stroke; while the pen hovers with the button held, the eraser circle shows what will go.
-// Samsung tablets (S Pen in Chrome / the Android WebView) do not report the side button at all:
-// with the button held there is no pointerdown, only pointermoves with buttons=1 alternating
-// with buttons=0, always at pressure 0. A real contact never has pressure 0 (the spec says 0.5
-// without pressure support), so that pattern starts a "ghost" erase gesture. When the tip then
-// touches the screen, Samsung sends an ordinary pointerdown (the button is invisible again), so a
-// pen pointerdown during a ghost gesture continues it as a normal erase until the pen lifts.
-// Samsung S Pen (Chrome / WebView on Galaxy tablets) does not follow the standard: the held side
-// button is reported as buttons=1 ("pressed") on plain pointermoves, without any pointerdown,
-// both while hovering (pressure 0) and on the screen (pressure > 0). A pen that is "pressed"
-// without ever having gone down can only be that button, so it is treated as the eraser.
+// Samsung tablets (S Pen in Chrome / the Android WebView) do not report the side button like
+// that. While the pen hovers with the button held, there is no pointerdown, only pointermoves
+// with buttons=1 alternating with buttons=0, always at pressure 0 (a real contact never has
+// pressure 0). When the tip touches the screen with the button held, the browser gets no events
+// at all, so erasing with the button held is impossible there. Instead, a short click of the
+// button while hovering switches between the current tool and the eraser (hooks.onToggleEraser).
 
 import { uid } from './model.js'
 import { simplify, eraseStrokePartially, itemHit, textCorners } from './geometry.js'
@@ -58,9 +54,8 @@ const TAP_SLOP = 8 // px a tap may move before it counts as a drag
 const HOLD_MS = 1000 // holding still this long while drawing a shape makes it "perfect"
 const HOLD_SLOP = 6 // px the pointer may wobble while holding still
 const PEN_ERASE_BUTTONS = 2 | 32 // barrel button, eraser end
-const GHOST_END_MS = 300 // Samsung side button: erasing ends this long after the last contact event
-// a pen pointerdown this soon after the last "button held" hover event continues the erase
-const GHOST_DOWN_MS = 200
+const SBTN_GAP_MS = 300 // Samsung side button: released when no "pressed" hover event came for this long
+const SBTN_CLICK_MS = 1000 // a press shorter than this is a click; longer holds do nothing
 
 /** pen side button / eraser end pressed? (button 2 / 5 on down, bitmask 2 / 32 always) */
 const penErases = (e) => e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & PEN_ERASE_BUTTONS) !== 0)
@@ -85,7 +80,9 @@ export class Tools {
 		sc.addEventListener('contextmenu', (e) => e.preventDefault())
 		viewer.liveDraw = (ctx) => this.drawLive(ctx)
 		// text frames and their resize handles live on the live layer: keep them in sync
-		model.onChange(() => { if (this.s.tool === 'text') this.v.requestLive() })
+		// text frames and shape handles live on the live layer: redraw them when the drawing changes
+		// (otherwise the handles of an erased or undone shape stay until the next pointer move)
+		model.onChange(() => { if (this.s.tool === 'text' || this.sel) this.v.requestLive() })
 		this.updateCursor()
 	}
 
@@ -163,21 +160,7 @@ export class Tools {
 
 	onDown(e) {
 		this.v.interacting(300)
-		const g = this.action?.ghost ? this.action : null
-		if (g && e.pointerType === 'pen' && performance.now() - g.lastBtn < GHOST_DOWN_MS) {
-			// Samsung: the tip touches the screen while the side button is held. That arrives as a
-			// plain pointerdown without any trace of the button, so keep erasing until the pen lifts.
-			clearTimeout(g.ghostTimer)
-			g.ghost = false
-			g.id = e.pointerId
-			this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
-			try { this.v.scroller.setPointerCapture(e.pointerId) } catch (er) { /* ignore */ }
-			e.preventDefault()
-			this.hover = { x: e.clientX, y: e.clientY }
-			this.v.requestLive()
-			return
-		}
-		if (g) this.cancelAction()
+		if (this.sbtn) { clearTimeout(this.sbtn.timer); this.sbtn = null } // touching: not a button click
 		this.stopInertia()
 		if (e.pointerType === 'pen' && !this.s.penSeen) {
 			this.s.penSeen = true
@@ -258,20 +241,20 @@ export class Tools {
 		if (this.action) this.v.interacting()
 		const p = this.pointers.get(e.pointerId)
 		if (p) { p.x = e.clientX; p.y = e.clientY }
-		// Samsung side button (see the top of this file): "pressed" without a pointerdown
-		const samsungButton = e.pointerType === 'pen' && e.type === 'pointermove' && (e.buttons & 1) !== 0 && !this.pointers.has(e.pointerId)
-		const sa = this.action
-		if (sa?.samsung && sa.id === e.pointerId && (!samsungButton || !(e.pressure > 0))) {
-			// pen lifted or button released: this eraser gesture is over
-			this.model.endGesture()
-			this.action = null
-		} else if (samsungButton && e.pressure > 0 && !sa) {
-			const pt = this.v.toDoc(e.clientX, e.clientY)
-			this.model.beginGesture()
-			this.action = { type: 'erase', id: e.pointerId, page: pt.page, lx: pt.x, ly: pt.y, pointerType: 'pen', samsung: true }
+		// Samsung side button (see the top of this file): "pressed" while hovering, without a pointerdown
+		if (e.pointerType === 'pen' && (e.buttons & 1) && e.pressure === 0 && !this.pointers.has(e.pointerId) && !this.action) {
+			const now = performance.now()
+			const b = this.sbtn || (this.sbtn = { start: now })
+			b.last = now
+			clearTimeout(b.timer)
+			b.timer = setTimeout(() => {
+				if (this.sbtn !== b) return
+				this.sbtn = null
+				if (b.last - b.start < SBTN_CLICK_MS) this.hooks.onToggleEraser?.()
+			}, SBTN_GAP_MS)
 		}
 		// eraser circle: eraser tool, or the pen with its side button held (also while hovering)
-		const penErase = penErases(e) || samsungButton
+		const penErase = penErases(e)
 		if (e.pointerType !== 'touch' && (this.s.tool === 'eraser' || penErase || (this.action?.type === 'erase' && this.action.id === e.pointerId))) {
 			this.hover = { x: e.clientX, y: e.clientY }
 			this.v.requestLive()
@@ -280,24 +263,6 @@ export class Tools {
 			this.v.requestLive()
 		}
 		let a = this.action
-		// Samsung S Pen with the side button held: contact without pointerdown, pressure 0
-		if (e.pointerType === 'pen' && e.pressure === 0 && (e.buttons & 1) && (!a || a.ghost)) {
-			if (!a) {
-				const pt = this.v.toDoc(e.clientX, e.clientY)
-				this.model.beginGesture()
-				a = this.action = { type: 'erase', ghost: true, id: e.pointerId, page: pt.page, lx: pt.x, ly: pt.y, pointerType: 'pen' }
-				this.hover = { x: e.clientX, y: e.clientY }
-			}
-			a.lastBtn = performance.now()
-			clearTimeout(a.ghostTimer)
-			a.ghostTimer = setTimeout(() => { if (this.action === a) { this.model.endGesture(); this.action = null; this.hover = null; this.v.requestLive() } }, GHOST_END_MS)
-			this.hover = { x: e.clientX, y: e.clientY }
-		} else if (a?.ghost && e.pointerId === a.id) {
-			// the buttons=0 events in between: keep the gesture, just follow the pen
-			this.hover = { x: e.clientX, y: e.clientY }
-			this.v.requestLive()
-			return
-		}
 		if (!a && this.s.tool === 'text' && e.pointerType === 'mouse' && !this.spaceDown) {
 			this.v.scroller.style.cursor = this.textHandleAt(e.clientX, e.clientY, 'mouse') ? 'nwse-resize' : 'text'
 		}
@@ -416,7 +381,7 @@ export class Tools {
 			this.updateCursor()
 			if (a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
 		}
-		else if (a.type === 'erase' || a.type === 'textResize') { clearTimeout(a.ghostTimer); this.model.endGesture() }
+		else if (a.type === 'erase' || a.type === 'textResize') this.model.endGesture()
 		else if (a.type === 'text') {
 			if (a.moved && a.hit && a.layer) this.model.endGesture()
 			else if (a.moved && a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
@@ -446,7 +411,6 @@ export class Tools {
 
 	cancelAction() {
 		clearTimeout(this.action?.holdTimer)
-		clearTimeout(this.action?.ghostTimer)
 		if (['erase', 'textResize', 'shapeEdit'].includes(this.action?.type)) this.model.endGesture()
 		if (this.action?.type === 'text' && this.action.moved && this.action.layer) this.model.endGesture()
 		this.action = null

@@ -233,6 +233,13 @@ class Editor {
 				this.updateFingerUI()
 				if (this.settings.fingerMode === 'auto') this.toast(t('Pen detected: your finger now scrolls and zooms, only the pen draws.'), 5000)
 			},
+			// Samsung S Pen side button clicked while hovering: switch to the eraser and back
+			onToggleEraser: () => {
+				const back = this.prevTool && this.prevTool !== 'eraser' ? this.prevTool : 'pen'
+				if (this.settings.tool === 'eraser') this.setTool(back)
+				else { this.prevTool = this.settings.tool; this.setTool('eraser') }
+				this.toast(TOOLS[this.settings.tool].label(), 1200)
+			},
 		})
 		if (this.pageLabel) this.viewer.scroller.addEventListener('scroll', () => this.updatePageLabel(), { passive: true })
 		this.model.onChange(() => this.updateState())
@@ -545,6 +552,7 @@ class Editor {
 	}
 
 	destroy() {
+		if (this.tools?.sbtn) clearTimeout(this.tools.sbtn.timer)
 		if (this.shapeMenu) this.toggleShapeMenu(false)
 		window.removeEventListener('keydown', this._key, true)
 		window.removeEventListener('keyup', this._keyUp, true)

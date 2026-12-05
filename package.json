@@ -1,6 +1,6 @@
 {
   "name": "zeichenbrett",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Fast, simple drawing on PDFs and images for Nextcloud",
   "scripts": {
     "build": "node build.mjs",

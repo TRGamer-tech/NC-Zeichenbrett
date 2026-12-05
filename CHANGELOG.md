@@ -4,6 +4,11 @@
 -->
 # Changelog
 
+## 1.7.2
+- Samsung S Pen: a click of the side button while the pen hovers now switches between the current tool and the eraser, and a second click switches back. Samsung tablets do not send anything to the browser while the tip touches the screen with the button held, so erasing with the button held only ever worked in the air. That hover erasing is gone. Pens that report the button normally (Surface, Lenovo/Wacom and others) still erase while the button is held
+- Pen test: on Samsung tablets it now says that a click of the side button switches to the eraser
+- Shapes: the handles of a shape disappear right away when the shape is erased or undone, instead of staying until the next pointer move
+
 ## 1.7.1
 - Samsung S Pen: the side button now also erases when the pen touches the screen, not only while it hovers. Samsung reports that touch as an ordinary pen contact, so a contact that follows the hover with the button held keeps erasing until the pen lifts
 - Pen test: the log now reads from top to bottom, keeps the last 20 events and marks such a Samsung touch as side button
