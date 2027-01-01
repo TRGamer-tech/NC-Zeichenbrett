@@ -40,6 +40,10 @@ export class Viewer {
 		this.dpr = pixelRatio()
 		this.width = 0
 		this.height = 0
+		// The scroll position. Reading it from the element right after changing something makes the
+		// browser calculate the whole layout, so it is kept here: see syncScroll() and scrollTo().
+		this.sx = 0
+		this.sy = 0
 		this.rects = []
 		this.pages = Array.from({ length: source.count }, () => ({ div: null, base: null, renderedScale: 0, renderedCss: 0, task: null, detail: null, detailTask: null }))
 		this.attached = new Set() // indexes of the pages in the DOM
@@ -57,6 +61,8 @@ export class Viewer {
 		this.liveUsed = false
 
 		this._onScroll = () => {
+			this.syncScroll()
+			if (this.dpr !== pixelRatio()) this.onResize()
 			this.scrollUntil = performance.now() + 150
 			this.armGate(155)
 			this.updatePages()
@@ -101,6 +107,20 @@ export class Viewer {
 		this.stage.replaceChildren()
 	}
 
+	syncScroll() {
+		this.sx = this.scroller.scrollLeft
+		this.sy = this.scroller.scrollTop
+	}
+
+	scrollTo(x, y) {
+		this.sx = Math.max(0, Math.min(this.sheetW - this.width, x))
+		this.sy = Math.max(0, Math.min(this.sheetH - this.height, y))
+		this.scroller.scrollLeft = this.sx
+		this.scroller.scrollTop = this.sy
+	}
+
+	scrollBy(dx, dy) { this.scrollTo(this.sx + dx, this.sy + dy) }
+
 	/** position of the viewer on the screen */
 	stageRect() { return (this._rect ??= this.scroller.getBoundingClientRect()) }
 
@@ -119,6 +139,7 @@ export class Viewer {
 		const wider = Math.abs(w - this.width) > 40
 		this._rect = null
 		this.width = w; this.height = h
+		this.syncScroll()
 		this.dpr = pixelRatio()
 		this.live.width = Math.round(w * this.dpr)
 		this.live.height = Math.round(h * this.dpr)
@@ -225,23 +246,21 @@ export class Viewer {
 		const sp = Math.min(sw, ch / this.source.size(0).h)
 		const s = mode === 'auto' && this.source.kind === 'image' ? Math.min(sp, 1) : sw
 		const i = stay && this.rects.length ? this.currentPage() : 0
-		const at = stay && this.rects.length ? (this.scroller.scrollTop - this.rects[i].y) / this.rects[i].h : 0
+		const at = stay && this.rects.length ? (this.sy - this.rects[i].y) / this.rects[i].h : 0
 		this.setScale(s)
 		this.fitted = mode
-		this.scroller.scrollTop = stay && at > 0 ? this.rects[i].y + at * this.rects[i].h : this.rects[i].y - GAP
-		this.scroller.scrollLeft = (this.sheetW - this.width) / 2
+		this.scrollTo((this.sheetW - this.width) / 2, stay && at > 0 ? this.rects[i].y + at * this.rects[i].h : this.rects[i].y - GAP)
 		this.updatePages()
 	}
 
 	/** Zoom, keeping the content under (clientX, clientY) in place, then move by (dx, dy). */
 	setScale(ns, clientX, clientY, dx = 0, dy = 0) {
 		ns = Math.max(this.minScale, Math.min(this.maxScale, ns))
-		const sc = this.scroller
 		const r = this.stageRect()
 		const ax = clientX === undefined ? r.width / 2 : clientX - r.left
 		const ay = clientY === undefined ? r.height / 2 : clientY - r.top
-		const cx = sc.scrollLeft + ax
-		const cy = sc.scrollTop + ay
+		const cx = this.sx + ax
+		const cy = this.sy + ay
 		let anchor = null
 		if (this.rects.length) {
 			const i = this.pageIndexAtContent(cx, cy)
@@ -254,8 +273,7 @@ export class Viewer {
 		if (old !== ns || !anchor) this.layout()
 		if (anchor) {
 			const pr = this.rects[anchor.i]
-			sc.scrollLeft = pr.x + anchor.fx * pr.w - ax - dx
-			sc.scrollTop = pr.y + anchor.fy * pr.h - ay - dy
+			this.scrollTo(pr.x + anchor.fx * pr.w - ax - dx, pr.y + anchor.fy * pr.h - ay - dy)
 			this.followZoom(anchor.i)
 		}
 		this.updatePages()
@@ -358,8 +376,8 @@ export class Viewer {
 
 	/** indexes of the pages within the visible area plus a margin above and below */
 	visibleRange(margin = 0) {
-		const top = this.scroller.scrollTop - margin
-		const bottom = this.scroller.scrollTop + this.height + margin
+		const top = this.sy - margin
+		const bottom = this.sy + this.height + margin
 		const out = []
 		for (let i = this.firstBelow(top); i < this.rects.length; i++) {
 			const r = this.rects[i]
@@ -370,11 +388,11 @@ export class Viewer {
 	}
 
 	currentPage() {
-		return this.pageIndexAtContent(this.scroller.scrollLeft + this.width / 2, this.scroller.scrollTop + this.height / 3)
+		return this.pageIndexAtContent(this.sx + this.width / 2, this.sy + this.height / 3)
 	}
 
 	scrollToPage(i) {
-		if (this.rects[i]) this.scroller.scrollTop = this.rects[i].y - GAP
+		if (this.rects[i]) this.scrollTo(this.sx, this.rects[i].y - GAP)
 	}
 
 	// ------------------------------------------------------------- coordinates
@@ -382,8 +400,8 @@ export class Viewer {
 	deviceMatrix(i, ov = null) {
 		const P = this.source.transform(i, ov ? ov.scale : this.scale)
 		const r = ov ? ov.rects[i] : this.rects[i]
-		const ox = r.x - (ov ? ov.x : this.scroller.scrollLeft)
-		const oy = r.y - (ov ? ov.y : this.scroller.scrollTop)
+		const ox = r.x - (ov ? ov.x : this.sx)
+		const oy = r.y - (ov ? ov.y : this.sy)
 		const d = ov ? ov.dpr : this.dpr
 		return [d * P[0], d * P[1], d * P[2], d * P[3], d * (P[4] + ox), d * (P[5] + oy)]
 	}
@@ -391,8 +409,8 @@ export class Viewer {
 	/** client (mouse) coordinates -> { page, x, y } in document units */
 	toDoc(clientX, clientY, forcePage) {
 		const r = this.stageRect()
-		const cx = clientX - r.left + this.scroller.scrollLeft
-		const cy = clientY - r.top + this.scroller.scrollTop
+		const cx = clientX - r.left + this.sx
+		const cy = clientY - r.top + this.sy
 		const page = forcePage ?? this.pageIndexAtContent(cx, cy)
 		const pr = this.rects[page]
 		const [x, y] = apply(invert(this.source.transform(page, this.scale)), cx - pr.x, cy - pr.y)
@@ -404,8 +422,8 @@ export class Viewer {
 	docMapper(page) {
 		const r = this.stageRect()
 		const pr = this.rects[page]
-		const ox = this.scroller.scrollLeft - r.left - pr.x
-		const oy = this.scroller.scrollTop - r.top - pr.y
+		const ox = this.sx - r.left - pr.x
+		const oy = this.sy - r.top - pr.y
 		const inv = invert(this.source.transform(page, this.scale))
 		return (x, y) => apply(inv, x + ox, y + oy)
 	}
@@ -414,7 +432,7 @@ export class Viewer {
 	clampToPage(page, clientX, clientY) {
 		const r = this.stageRect()
 		const pr = this.rects[page]
-		const x = pr.x - this.scroller.scrollLeft + r.left; const y = pr.y - this.scroller.scrollTop + r.top
+		const x = pr.x - this.sx + r.left; const y = pr.y - this.sy + r.top
 		return [Math.max(x, Math.min(x + pr.w, clientX)), Math.max(y, Math.min(y + pr.h, clientY))]
 	}
 
@@ -428,7 +446,7 @@ export class Viewer {
 	docToClient(page, x, y) {
 		const [px, py] = apply(this.source.transform(page, this.scale), x, y)
 		const r = this.stageRect()
-		return [px + this.rects[page].x - this.scroller.scrollLeft + r.left, py + this.rects[page].y - this.scroller.scrollTop + r.top]
+		return [px + this.rects[page].x - this.sx + r.left, py + this.rects[page].y - this.sy + r.top]
 	}
 
 	// --------------------------------------------------------------- rendering
@@ -546,7 +564,7 @@ export class Viewer {
 		if (!p.renderedScale || sharpEnough) { this.dropDetail(p); return }
 		if (p.detailTask) return
 		const r = this.rects[i]
-		const sx = this.scroller.scrollLeft; const sy = this.scroller.scrollTop
+		const sx = this.sx; const sy = this.sy
 		// visible part of the page in page CSS px, plus a margin (larger where that is cheap, so that
 		// small movements do not need a new render)
 		const part = (mx, my) => [Math.max(0, sx - r.x - mx), Math.max(0, sy - r.y - my), Math.min(r.w, sx + this.width - r.x + mx), Math.min(r.h, sy + this.height - r.y + my)]
@@ -614,13 +632,13 @@ export class Viewer {
 		const d = ov ? ov.dpr : this.dpr
 		ctx.setTransform(1, 0, 0, 1, 0, 0)
 		ctx.beginPath()
-		ctx.rect((r.x - (ov ? ov.x : this.scroller.scrollLeft)) * d, (r.y - (ov ? ov.y : this.scroller.scrollTop)) * d, r.w * d, r.h * d)
+		ctx.rect((r.x - (ov ? ov.x : this.sx)) * d, (r.y - (ov ? ov.y : this.sy)) * d, r.w * d, r.h * d)
 		ctx.clip()
 	}
 
 	/** does an overlay cover the visible area (plus `margin` px above and below)? */
 	covers(ov, margin = 0) {
-		const x = this.scroller.scrollLeft; const y = this.scroller.scrollTop
+		const x = this.sx; const y = this.sy
 		return ov.x <= x + 1 && ov.x + ov.w >= Math.min(x + this.width, this.sheetW) - 1
 			&& ov.y <= Math.max(0, y - margin) + 1 && ov.y + ov.h >= Math.min(y + this.height + margin, this.sheetH) - 1
 	}
@@ -645,7 +663,7 @@ export class Viewer {
 		let m = 0.4
 		while (m > 0.05 && W * (1 + m / 2) * H * (1 + 2 * m) * d * d > MAX_PIXELS) m -= 0.05
 		const snap = (v) => Math.floor(v * d) / d
-		const x = snap(Math.max(0, this.scroller.scrollLeft - W * m / 4)); const y = snap(Math.max(0, this.scroller.scrollTop - H * m))
+		const x = snap(Math.max(0, this.sx - W * m / 4)); const y = snap(Math.max(0, this.sy - H * m))
 		const w = Math.min(this.sheetW - x, W * (1 + m / 2)); const h = Math.min(this.sheetH - y, H * (1 + 2 * m))
 		const ov = { x, y, w, h, scale: this.scale, dpr: d, rects: this.rects, view: this.layerView(), hidden: this.hiddenItemId, margin: H * m }
 		ov.list = this.itemsInside(ov)
@@ -869,7 +887,7 @@ export class Viewer {
 
 	drawLive() {
 		const ctx = this.lctx
-		const view = `${this.scale} ${this.scroller.scrollLeft} ${this.scroller.scrollTop} ${this.live.width} ${this.live.height}`
+		const view = `${this.scale} ${this.sx} ${this.sy} ${this.live.width} ${this.live.height}`
 		if (this.liveAppend?.(ctx, view)) return
 		this.liveView = view
 		if (this.liveUsed) {

@@ -82,6 +82,15 @@ export function serverMessage(text) {
 	return m ? m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&') : ''
 }
 
+export const STAT_BODY = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getcontentlength/></d:prop></d:propfind>'
+
+/** { etag, size } from the answer to a PROPFIND with STAT_BODY */
+export function parseStat(xml) {
+	const doc = new DOMParser().parseFromString(xml, 'application/xml')
+	const prop = (name) => doc.getElementsByTagNameNS('DAV:', name)[0]?.textContent || null
+	return { etag: cleanEtag(prop('getetag')), size: Number(prop('getcontentlength')) || 0 }
+}
+
 /**
  * Existence / etag lookup with PROPFIND. Deliberately not HEAD or GET: Nextcloud sends no
  * Cache-Control for WebDAV files, so browsers, reverse proxies and CDNs (which cache
@@ -91,22 +100,25 @@ export function serverMessage(text) {
 export async function davStat(url) {
 	const res = await davRequest('PROPFIND', url, {
 		headers: { Depth: '0', 'Content-Type': 'application/xml' },
-		body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getcontentlength/></d:prop></d:propfind>',
+		body: STAT_BODY,
 	})
 	if (res.status === 404) return null
 	if (res.status !== 207) throw Object.assign(new Error(serverMessage(res.text) || 'HTTP ' + res.status), { status: res.status })
-	const doc = new DOMParser().parseFromString(res.text, 'application/xml')
-	const prop = (name) => doc.getElementsByTagNameNS('DAV:', name)[0]?.textContent || null
-	return { etag: cleanEtag(prop('getetag')), size: Number(prop('getcontentlength')) || 0 }
+	return parseStat(res.text)
 }
 
 export async function davExists(url) {
 	return (await davStat(url)) !== null
 }
 
-/** URL for downloading a file that no cache on the way can answer */
-export function uncachedUrl(url) {
-	return url + (url.includes('?') ? '&' : '?') + 'zb=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+/**
+ * URL for downloading one version of a file. Caches on the way (browser, proxies, CDNs) can keep the
+ * answer, but never give out an older version of the file for it. The size belongs to it because
+ * Nextcloud can use the same etag again when a file is written twice within one second.
+ */
+export function versionUrl(url, { etag, size }) {
+	const version = etag ? etag.replace(/[^\w-]/g, '') + '-' + size.toString(36) : Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+	return url + (url.includes('?') ? '&' : '?') + 'zb=' + version
 }
 
 const CHUNK = 10 * 1024 * 1024 // object storages want at least 5 MB per part

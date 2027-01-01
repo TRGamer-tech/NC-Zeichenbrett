@@ -71,9 +71,10 @@ const canWriteWebp = () => (webp ??= document.createElement('canvas').toDataURL(
 
 /**
  * @param {object} node  Files app node (or { basename, mime } with opts.io)
- * @param {{ version?: string, io?: object, jsBase?: string }} opts
+ * @param {{ version?: string, io?: object, jsBase?: string, stat?: Promise<string|null> }} opts
+ *   stat = see DavIO
  */
-export async function openEditor(node, { version = '', io = null, jsBase = '' } = {}) {
+export async function openEditor(node, { version = '', io = null, jsBase = '', stat } = {}) {
 	if (current) return
 	if (!styleInjected) {
 		document.head.append(h('style', { id: 'zeichenbrett-style' }, css))
@@ -82,7 +83,7 @@ export async function openEditor(node, { version = '', io = null, jsBase = '' } 
 	const js = jsBase || generateFilePath(APP_ID, '', 'js/')
 	setPdfFiles(js + 'pdf.worker.min.js?v=' + encodeURIComponent(version), js + 'pdfjs/')
 	setFontFile(js + 'pdfjs/standard_fonts/LiberationSans-Regular.ttf')
-	const editor = current = new Editor(node, io || new DavIO(node))
+	const editor = current = new Editor(node, io || new DavIO(node, stat))
 	try {
 		await editor.init()
 	} catch (e) {

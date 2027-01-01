@@ -12,7 +12,7 @@
 import { emit } from '@nextcloud/event-bus'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '../l10n.js'
-import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, uncachedUrl, statNode, joinUrl, davRootOf, pickFolder } from './dav.js'
+import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, parseStat, versionUrl, statNode, joinUrl, davRootOf, pickFolder } from './dav.js'
 
 const PERM_UPDATE = 2
 
@@ -44,8 +44,10 @@ async function readBody(res, onProgress, knownSize = 0) {
 const httpError = (status) => Object.assign(new Error('HTTP ' + status), { status })
 
 export class DavIO {
-	constructor(node) {
+	/** @param {Promise<string|null>} [stat]  answer to a PROPFIND that was sent while the editor was loading */
+	constructor(node, stat) {
 		this.kind = 'dav'
+		this.stat = stat
 		// encodedSource: names with %, # or ? would otherwise break the request URL
 		this.url = node.encodedSource || node.source
 		this.name = node.basename
@@ -58,22 +60,21 @@ export class DavIO {
 	}
 
 	async load(onProgress, signal) {
-		const res = await fetch(uncachedUrl(this.url), {
-			cache: 'no-store',
+		// Which version is current? Nothing on the way caches this question. The same version does not
+		// have to be downloaded again, it is taken from the browser's cache.
+		const early = await this.stat?.catch(() => null)
+		const stat = early ? parseStat(early) : await davStat(this.url)
+		if (!stat) throw httpError(404)
+		const res = await fetch(versionUrl(this.url, stat), {
+			cache: stat.etag ? 'force-cache' : 'no-store',
 			credentials: 'same-origin',
 			headers: { requesttoken: window.OC?.requestToken || document.head.dataset.requesttoken || '' },
 			signal,
 		})
 		if (!res.ok) throw httpError(res.status)
-		this.etag = cleanEtag(res.headers.get('oc-etag') || res.headers.get('etag'))
-		let size = 0
-		if (!this.etag || !res.headers.get('content-length')) {
-			// a proxy has removed them: ask with a request that nothing on the way changes
-			const stat = await davStat(this.url).catch(() => null)
-			this.etag ??= stat?.etag || null
-			size = stat?.size || 0
-		}
-		return readBody(res, onProgress, size)
+		// (changed between the two requests: then this is the newer version)
+		this.etag = cleanEtag(res.headers.get('oc-etag') || res.headers.get('etag')) || stat.etag
+		return readBody(res, onProgress, this.etag === stat.etag ? stat.size : 0)
 	}
 
 	/** Has the file really been written? Some proxies answer with a login page and status 200. */

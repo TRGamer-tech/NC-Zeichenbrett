@@ -168,13 +168,17 @@ body.zb-open { overflow: hidden; }
 
 /* ---------- touch */
 @media (pointer: coarse) {
-	.zb-root .zb-swatch { width: 28px; height: 28px; }
-	.zb-group.zb-colors { gap: 6px; }
+	.zb-root .zb-swatch { width: 26px; height: 26px; }
+	.zb-root .zb-colorinput { width: 32px; margin: 0 2px; }
 }
 
 /* ---------- small screens */
 @media (max-width: 900px) {
 	.zb-btn > span:not(.zb-dot):not(.zb-keep):not(.zb-caret) { display: none; }
+	/* two rows on tablets in portrait format */
+	.zb-top { gap: 4px; padding: 6px; }
+	.zb-group.zb-colors { gap: 3px; padding: 2px 4px; }
+	.zb-root .zb-btn.zb-zoomlabel { min-width: 50px; padding: 0 2px; }
 }
 @media (max-width: 600px) {
 	.zb-swatch:nth-child(n+7) { display: none; }

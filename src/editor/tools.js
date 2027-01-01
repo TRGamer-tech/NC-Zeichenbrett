@@ -176,8 +176,7 @@ export class Tools {
 		const step = (time) => {
 			const ms = Math.min(32, Math.max(0, time - last))
 			last = time
-			this.v.scroller.scrollLeft -= vx * ms
-			this.v.scroller.scrollTop -= vy * ms
+			this.v.scrollBy(-vx * ms, -vy * ms)
 			const decay = Math.pow(0.995, ms)
 			vx *= decay; vy *= decay
 			if (Math.hypot(vx, vy) > 0.02) this._inertia = requestAnimationFrame(step)
@@ -344,8 +343,7 @@ export class Tools {
 			a = this.action
 		}
 		if (a.type === 'pan') {
-			this.v.scroller.scrollLeft -= e.clientX - a.x
-			this.v.scroller.scrollTop -= e.clientY - a.y
+			this.v.scrollBy(a.x - e.clientX, a.y - e.clientY)
 			this.sample(a, e)
 			return
 		}
@@ -373,8 +371,7 @@ export class Tools {
 				this.changeItem(a, this.movedText(a.hit, e.clientX, e.clientY, a.grab))
 			} else {
 				// drag on empty space: scroll
-				this.v.scroller.scrollLeft -= e.clientX - a.x
-				this.v.scroller.scrollTop -= e.clientY - a.y
+				this.v.scrollBy(a.x - e.clientX, a.y - e.clientY)
 			}
 			this.sample(a, e)
 			this.v.requestLive()
