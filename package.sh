@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 APP=zeichenbrett
 VERSION=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' appinfo/info.xml)
-npm ci --no-audit --no-fund >/dev/null 2>&1 || npm install --no-audit --no-fund >/dev/null
+npm ci --no-audit --no-fund >/dev/null # exactly the versions in package-lock.json
 node scripts/l10n.mjs
 node build.mjs
 rm -rf dist && mkdir -p dist/$APP

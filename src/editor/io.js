@@ -9,10 +9,9 @@
 // editor can handle conflicts (412) and "already exists" (409) in one place. They only reject when
 // there is no answer at all, or when it is unclear whether the file was written.
 
-import { emit } from '@nextcloud/event-bus'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '../l10n.js'
-import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, parseStat, versionUrl, statNode, joinUrl, davRootOf, pickFolder } from './dav.js'
+import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, parseStat, versionUrl, joinUrl, davRootOf, pickFolder } from './dav.js'
 
 const PERM_UPDATE = 2
 
@@ -125,10 +124,10 @@ export class DavIO {
 		return { status: res.status, io: copy }
 	}
 
+	/** refresh the list in the Files app; what is needed for that is only loaded now */
 	async notify(event, url) {
 		try {
-			const node = await statNode(url)
-			if (node) emit(event, node)
+			await (await import('./filesapp.js')).notifyFiles(event, url)
 		} catch (e) {
 			console.debug('[zeichenbrett] file list not refreshed', e)
 		}

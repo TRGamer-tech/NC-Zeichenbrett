@@ -4,7 +4,6 @@
 // (no dependency on the Vue based @nextcloud/dialogs picker).
 
 import { generateUrl } from '@nextcloud/router'
-import { getClient, resultToNode, getDefaultPropfind } from '@nextcloud/files/dav'
 import { modal } from './dialog.js'
 import { t } from '../l10n.js'
 
@@ -209,15 +208,6 @@ export async function safeUpload(url, blob, mime, { create = false, etag = null,
 }
 
 const result = (res) => ({ status: res.status, etag: res.etag, message: serverMessage(res.text) })
-
-/** Build a Files-app Node for a DAV URL (used to refresh the file list). */
-export async function statNode(url) {
-	const path = decodeURIComponent(new URL(url, location.href).pathname.split('/remote.php/dav')[1] || '')
-	if (!path) return null
-	const client = getClient()
-	const stat = await client.stat(path, { details: true, data: getDefaultPropfind() })
-	return resultToNode(stat.data)
-}
 
 async function listFolders(url) {
 	const res = await davRequest('PROPFIND', url, {
