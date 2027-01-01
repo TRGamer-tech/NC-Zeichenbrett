@@ -11,12 +11,14 @@ use OCA\Zeichenbrett\AppInfo\Application;
 use OCA\Zeichenbrett\Service\DefaultsService;
 use OCA\Zeichenbrett\Service\DirectSessionService;
 use OCP\App\IAppManager;
+use OCP\AppFramework\Http\ContentSecurityPolicy;
 use OCP\AppFramework\Http\Response;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\Constants;
 use OCP\DirectEditing\IEditor;
 use OCP\DirectEditing\IToken;
+use OCP\Files\IRootFolder;
 use OCP\IL10N;
 use OCP\IURLGenerator;
 use OCP\IUserSession;
@@ -42,6 +44,7 @@ class Editor implements IEditor {
 		private IInitialState $initialState,
 		private IURLGenerator $urlGenerator,
 		private IAppManager $appManager,
+		private IRootFolder $rootFolder,
 	) {
 	}
 
@@ -72,8 +75,9 @@ class Editor implements IEditor {
 	public function open(IToken $token): Response {
 		$token->useTokenScope();
 		$file = $token->getFile();
+		$path = (string)$this->rootFolder->getUserFolder($token->getUser())->getRelativePath($file->getPath());
 		$this->initialState->provideInitialState('direct', [
-			'token' => $this->sessions->create($token->getUser(), $file->getId()),
+			'token' => $this->sessions->create($token->getUser(), $file->getId(), $path),
 			'name' => $file->getName(),
 			'mime' => $file->getMimetype(),
 			'canWrite' => ($file->getPermissions() & Constants::PERMISSION_UPDATE) !== 0,
@@ -84,6 +88,10 @@ class Editor implements IEditor {
 		Util::addTranslations(Application::APP_ID);
 		Util::addScript(Application::APP_ID, Application::APP_ID . '-direct');
 		$response = new TemplateResponse(Application::APP_ID, 'direct', [], TemplateResponse::RENDER_AS_BASE);
+		// pdf.js renders in a Web Worker from this app's js/ folder (the Files app allows that already)
+		$csp = new ContentSecurityPolicy();
+		$csp->addAllowedWorkerSrcDomain('\'self\'');
+		$response->setContentSecurityPolicy($csp);
 		$response->cacheFor(0);
 		return $response;
 	}
