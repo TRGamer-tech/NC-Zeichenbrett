@@ -4,6 +4,26 @@
 -->
 # Changelog
 
+## 1.8.0
+- Security: pdf.js updated from 5.7 to 6.5. In the old version a manipulated PDF could run JavaScript (GHSA-hq66-cqwq-w95j)
+- Saving can no longer destroy a file. Nextcloud empties a file before it writes the new content, so a lost connection or a full quota could leave a cut-off file behind. Now a file is only replaced when the new version has arrived completely, in the browser and in the mobile apps
+- The drawing is appended to a PDF instead of rewriting the whole file. The original content stays as it is, byte for byte. Preparing a large file for saving, and opening it again, takes a fraction of a second instead of up to 20 seconds
+- Large PDFs are shown while they are still being downloaded: first page of a 52 MB file after 0.7 instead of 9 seconds (at 50 Mbit/s). You can draw right away. Interrupted downloads continue where they stopped, and a file that has not changed is not downloaded again
+- Pages are drawn in the background: after zooming into a heavy plan it gets sharp while you write, before it stayed blurry until you stopped. A heavy plan you have had open before appears at once
+- Smooth with many annotations and on slower devices: a page with 12,000 strokes scrolls at 60 and zooms at about 40 frames per second instead of 5 (on the test computer)
+- Eraser: cuts exactly what it touches, the rest of a line no longer changes its shape
+- Highlighter: the text below it stays black on screen, as in the saved file
+- Text fields can contain all Latin, Greek and Cyrillic letters in PDFs, and look the same on screen and in the file
+- Images keep their date, location, camera data and resolution. WebP images stay editable. If another program has changed the picture in the meantime, you are asked which one to open
+- PDFs with a password can be opened. If a file cannot be saved (protected, damaged, no permission), you are told when you open it, not after an hour of drawing
+- Text fields and shapes can be moved to another page, and a drawing follows its page when another program inserts or removes pages
+- Pen and finger: the pen always wins over a resting hand, pinching takes back what the first finger has started, and a stroke whose end gets lost no longer blocks the next one
+- Loading and saving can be cancelled. When saving fails, the finished file can be downloaded
+- New dialogs and a toolbar that fits on phones. Keys no longer reach the Files app behind the editor
+- Mobile apps: saving creates a version and shows up in the activities with your name, also for files that somebody has shared with you
+- Shares that must not be downloaded can no longer be saved as a copy
+- Works in somewhat older browsers again. Nextcloud 32 is now the minimum, the app never worked on 31
+
 ## 1.7.2
 - Samsung S Pen: a click of the side button while the pen hovers now switches between the current tool and the eraser, and a second click switches back. Samsung tablets do not send anything to the browser while the tip touches the screen with the button held, so erasing with the button held only ever worked in the air. That hover erasing is gone. Pens that report the button normally (Surface, Lenovo/Wacom and others) still erase while the button is held
 - Pen test: on Samsung tablets it now says that a click of the side button switches to the eraser
