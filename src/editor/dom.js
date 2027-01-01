@@ -15,3 +15,15 @@ export function h(tag, attrs = {}, ...children) {
 	for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c)
 	return e
 }
+
+// The editor lives in a shadow root. Seen from outside of it, events and the focus belong to its host.
+
+/** the element an event happened on */
+export const targetOf = (e) => e.composedPath()[0]
+
+/** the element that has the focus */
+export function focused() {
+	let e = document.activeElement
+	while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement
+	return e
+}

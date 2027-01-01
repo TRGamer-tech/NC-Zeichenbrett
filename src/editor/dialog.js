@@ -3,10 +3,14 @@
 // Dialogs of the editor. The browser's own alert() and confirm() are not used: web views of mobile
 // apps can suppress them, and then a failed save would go unnoticed.
 
-import { h } from './dom.js'
+import { focused, h, targetOf } from './dom.js'
 import { t } from '../l10n.js'
 
 const open = [] // from bottom to top
+let parent = null
+
+/** where dialogs are shown */
+export const setDialogParent = (el) => { parent = el }
 
 /** the dialog on top, or undefined */
 export const topDialog = () => open[open.length - 1]
@@ -29,7 +33,7 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select, textarea
  */
 export function modal(title, body, buttons, onOpen) {
 	return new Promise((resolve) => {
-		const before = document.activeElement
+		const before = focused()
 		let closed = false
 		let checking = false
 		const close = (value) => {
@@ -64,13 +68,14 @@ export function modal(title, body, buttons, onOpen) {
 			close,
 			/** keys are handed over by the editor, wherever the focus is */
 			onKey(e) {
-				const inside = box.contains(e.target)
+				const target = targetOf(e)
+				const inside = box.contains(target)
 				if (e.key === 'Escape') { e.preventDefault(); close(null) } else if (e.key === 'Tab') {
 					const all = [...box.querySelectorAll(FOCUSABLE)]
-					const at = all.indexOf(document.activeElement)
+					const at = all.indexOf(focused())
 					const next = e.shiftKey ? (at <= 0 ? all.length - 1 : -1) : (at === -1 || at === all.length - 1 ? 0 : -1)
 					if (next >= 0) { e.preventDefault(); all[next]?.focus() }
-				} else if (e.key === 'Enter' && !(inside && e.target.tagName === 'BUTTON')) {
+				} else if (e.key === 'Enter' && !(inside && target.tagName === 'BUTTON')) {
 					const p = buttons.find((b) => b.primary)
 					e.preventDefault()
 					if (p) choose(p)
@@ -81,7 +86,7 @@ export function modal(title, body, buttons, onOpen) {
 			},
 		}
 		open.push(self)
-		;(document.querySelector('.zb-root') || document.body).append(wrap)
+		parent.append(wrap)
 		;(box.querySelector('input') || box.querySelector('.zb-primary') || box).focus({ preventScroll: true })
 		onOpen?.(box)
 	})

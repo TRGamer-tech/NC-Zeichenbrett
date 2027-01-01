@@ -5,8 +5,8 @@
 import { generateFilePath } from '@nextcloud/router'
 import css from './editor.css'
 import { ICONS } from './icons.js'
-import { h } from './dom.js'
-import { modal, notice, topDialog, closeDialogs } from './dialog.js'
+import { focused, h, targetOf } from './dom.js'
+import { modal, notice, topDialog, closeDialogs, setDialogParent } from './dialog.js'
 import { Model } from './model.js'
 import { Viewer } from './viewer.js'
 import { Tools, TOOLS, SHAPES } from './tools.js'
@@ -38,7 +38,6 @@ const EXT = { 'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg', 'jpe', 'jfif']
 
 const noPassword = (e) => e?.name === 'PasswordException' || e?.message === 'no password'
 
-let styleInjected = false
 let current = null
 
 function loadSettings() {
@@ -78,10 +77,6 @@ const canWriteWebp = () => (webp ??= document.createElement('canvas').toDataURL(
  */
 export async function openEditor(node, { version = '', io = null, jsBase = '', stat } = {}) {
 	if (current) return
-	if (!styleInjected) {
-		document.head.append(h('style', { id: 'zeichenbrett-style' }, css))
-		styleInjected = true
-	}
 	const js = jsBase || generateFilePath(APP_ID, '', 'js/')
 	const v = '?v=' + encodeURIComponent(version)
 	setPdfFiles(js + 'pdf.worker.min.js' + v, js + 'pdf.renderer.min.js' + v, js + 'pdfjs/')
@@ -110,12 +105,15 @@ class Editor {
 		this.loading = h('div', { class: 'zb-loading' }, h('div', { class: 'zb-spinner' }), this.loadingText,
 			h('button', { type: 'button', class: 'zb-btn', onclick: () => this.destroy() }, t('Cancel')))
 		this.root.append(this.loading)
-		this.focusBefore = document.activeElement
-		// Nothing behind the editor can be reached by keyboard or screen reader while it is open
-		this.behind = [...document.body.children].filter((e) => !e.inert && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(e.tagName))
-		document.body.append(this.root)
-		for (const e of this.behind) e.inert = true
-		document.body.classList.add('zb-open')
+		// In a shadow root the style sheets of Nextcloud do not apply. Otherwise the browser compares every
+		// element whose style changes with more than 10,000 rules, several times per frame while zooming.
+		// (the colors of the theme are custom properties, those get through)
+		this.host = h('div', { style: { display: 'contents' } })
+		this.host.attachShadow({ mode: 'open' }).append(h('style', {}, css), this.root)
+		setDialogParent(this.root)
+		this.focusBefore = focused()
+		this.coverPage()
+		document.body.append(this.host)
 		this.root.focus({ preventScroll: true })
 		this._key = (e) => this.onKey(e)
 		this._keyUp = (e) => this.onKeyUp(e)
@@ -127,6 +125,24 @@ class Editor {
 		window.addEventListener('beforeunload', this._unload)
 		// keys that reach the text field or a dialog must not go on to the page behind
 		for (const type of ['keydown', 'keyup', 'keypress']) this.root.addEventListener(type, (e) => e.stopPropagation())
+	}
+
+	/**
+	 * Nothing behind the editor can be seen or reached by keyboard or screen reader while it is open.
+	 * "content-visibility" keeps the state of the page and costs nothing, making the whole page inert
+	 * takes the browser up to half a second on a tablet.
+	 */
+	coverPage() {
+		const light = CSS.supports('content-visibility', 'hidden')
+		const { overflow } = document.body.style
+		const behind = [...document.body.children].filter((e) => !e.inert && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(e.tagName))
+		const before = behind.map((e) => e.style.contentVisibility)
+		for (const e of behind) { if (light) e.style.contentVisibility = 'hidden'; else e.inert = true }
+		document.body.style.overflow = 'hidden'
+		this.uncoverPage = () => {
+			behind.forEach((e, i) => { if (light) e.style.contentVisibility = before[i]; else e.inert = false })
+			document.body.style.overflow = overflow
+		}
 	}
 
 	async init() {
@@ -420,7 +436,7 @@ class Editor {
 			beforeTextPointer: () => this.commitText(),
 			onPointerDown: () => {
 				this.model.endGesture() // a color picker that was closed without a "change" event
-				if (document.activeElement === this.colorInput) this.colorInput.blur()
+				if (focused() === this.colorInput) this.colorInput.blur()
 			},
 			onPenDetected: () => {
 				storeSettings(s)
@@ -505,7 +521,7 @@ class Editor {
 		this.shapeMenu.style.left = Math.max(8, Math.min(window.innerWidth - this.shapeMenu.offsetWidth - 8, r.left)) + 'px'
 		this.shapeMenu.style.top = Math.max(8, Math.min(window.innerHeight - this.shapeMenu.offsetHeight - 8, r.bottom + 4)) + 'px'
 		this._shapeMenuOutside = (e) => {
-			if (!this.shapeMenu?.contains(e.target) && !btn.contains(e.target)) this.toggleShapeMenu(false)
+			if (!this.shapeMenu?.contains(targetOf(e)) && !btn.contains(targetOf(e))) this.toggleShapeMenu(false)
 		}
 		document.addEventListener('pointerdown', this._shapeMenuOutside, true)
 		if (btn.matches(':focus-visible')) this.shapeMenu.querySelector('button.zb-active, button').focus()
@@ -516,7 +532,7 @@ class Editor {
 		const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 3, ArrowUp: -3 }[e.key]
 		const all = [...this.shapeMenu.querySelectorAll('button')]
 		if (!step) return false
-		const at = all.indexOf(document.activeElement)
+		const at = all.indexOf(focused())
 		all[at < 0 ? 0 : (at + step + all.length) % all.length].focus()
 		return true
 	}
@@ -635,7 +651,7 @@ class Editor {
 	onKey(e) {
 		const dialog = topDialog()
 		if (dialog) { e.stopPropagation(); dialog.onKey(e); return }
-		const target = e.target
+		const target = targetOf(e)
 		const typing = target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== 'color')
 		if (typing && this.root.contains(target) && !(e.ctrlKey || e.metaKey)) return // handled by the field itself
 		e.stopPropagation() // the Files app behind has its own shortcuts, e.g. for deleting files
@@ -762,7 +778,7 @@ class Editor {
 		const ov = h('div', { class: 'zb-busy' }, h('div', { class: 'zb-spinner' }), label, cancel)
 		const busy = this.busy = { signal: abort.signal, text: (s) => { label.textContent = s }, cancel: () => abort.abort(), file: null }
 		this.root.append(ov)
-		const focus = document.activeElement
+		const focus = focused()
 		if (focus instanceof HTMLButtonElement) this.root.focus({ preventScroll: true }) // so that Enter does not press it again
 		let error = null
 		try {
@@ -878,7 +894,7 @@ class Editor {
 				}
 			}
 		}
-		const select = () => { if (document.activeElement === input) input.setSelectionRange(0, input.value.lastIndexOf('.')) }
+		const select = () => { if (focused() === input) input.setSelectionRange(0, input.value.lastIndexOf('.')) }
 
 		for (;;) {
 			const answer = modal(t('Save as copy'), body, [
@@ -950,9 +966,8 @@ class Editor {
 		const stop = () => this.worker?.destroy()
 		if (this.isPdf && this.doc) this.doc.destroy().then(stop, stop)
 		else stop()
-		this.root.remove()
-		for (const e of this.behind) e.inert = false
-		document.body.classList.remove('zb-open')
+		this.host.remove()
+		this.uncoverPage()
 		if (this.focusBefore?.isConnected) this.focusBefore.focus?.({ preventScroll: true })
 		if (current === this) current = null
 		this.io.closed?.()

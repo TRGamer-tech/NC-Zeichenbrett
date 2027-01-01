@@ -28,7 +28,6 @@
 	-webkit-user-select: none;
 	outline: none;
 }
-body.zb-open { overflow: hidden; }
 .zb-root *, .zb-root *::before, .zb-root *::after { box-sizing: border-box; }
 
 /* ---------- top bar */
