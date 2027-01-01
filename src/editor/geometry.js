@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 TRGamer-tech
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Geometry helpers: bounding boxes, hit tests, vector eraser, simplification, affine transforms.
+// Geometry helpers: bounding boxes, hit tests, vector eraser, simplification, affine matrices.
 
 import { uid } from './model.js'
 
@@ -100,45 +100,126 @@ export function itemHit(it, ax, ay, bx, by, r) {
 }
 
 /**
- * Partial (pixel-like) vector eraser: cuts the parts of a stroke that lie within
- * the eraser segment's reach. Returns null if untouched, [] if completely erased,
- * otherwise an array with one new stroke item.
+ * Part of a stroke segment that an eraser touches. In the segment's own frame (x along the segment,
+ * y across it) the eraser moves from (x0, y0) to (x1, y1) and has the radius r. Returns the range of
+ * x for which some ink within |y| <= h is touched, or null.
+ * The area an eraser covers is convex, so this is always one single range.
  */
-export function eraseStrokePartially(it, ax, ay, bx, by, r) {
-	if (!strokeHit(it, ax, ay, bx, by, r)) return null
-	const rr = r + it.width / 2
-	const rr2 = rr * rr
-	const step = Math.max(rr / 3, 1e-3)
-	const out = []
-	for (const p of it.paths) {
-		const pts = resample(p, step)
-		let run = []
-		for (let i = 0; i < pts.length; i += 2) {
-			const x = pts[i]; const y = pts[i + 1]
-			if (distToSeg2(x, y, ax, ay, bx, by) <= rr2) {
-				if (run.length >= 4) out.push(run)
-				run = []
-			} else {
-				run.push(x, y)
-			}
-		}
-		if (run.length >= 4) out.push(run)
-	}
-	if (!out.length) return []
-	const { shape, geom, ...rest } = it // a cut shape is a plain stroke, no longer editable as a shape
-	return [{ ...rest, id: uid(), paths: out.map((p) => simplify(p, step / 4)) }]
+function touchedRange(x0, y0, x1, y1, r, h) {
+	const left = x0 <= x1 ? y0 : y1
+	const right = x0 <= x1 ? y1 : y0
+	const a = Math.max(-h, Math.min(h, left))
+	const b = Math.max(-h, Math.min(h, right))
+	let lo; let hi
+	if (a === left) lo = Math.min(x0, x1) - r
+	else { const c = lineInCapsule(a, x0, y0, x1, y1, r); if (!c) return null; lo = c[0] }
+	if (b === right) hi = Math.max(x0, x1) + r
+	else { const c = lineInCapsule(b, x0, y0, x1, y1, r); if (!c) return null; hi = c[1] }
+	return [lo, hi]
 }
 
-/** Insert points so that no segment is longer than `step`. */
-function resample(p, step) {
-	if (p.length < 4) return p.slice()
-	const out = [p[0], p[1]]
-	for (let i = 2; i < p.length; i += 2) {
-		const x0 = p[i - 2]; const y0 = p[i - 1]; const x1 = p[i]; const y1 = p[i + 1]
-		const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step)
-		for (let k = 1; k <= n; k++) out.push(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n)
+/** the horizontal line at height y inside the capsule (x0,y0)-(x1,y1) with radius r: [from, to] or null */
+function lineInCapsule(y, x0, y0, x1, y1, r) {
+	let lo = Infinity; let hi = -Infinity
+	const d0 = r * r - (y - y0) * (y - y0)
+	if (d0 >= 0) { const q = Math.sqrt(d0); lo = x0 - q; hi = x0 + q }
+	const d1 = r * r - (y - y1) * (y - y1)
+	if (d1 >= 0) { const q = Math.sqrt(d1); lo = Math.min(lo, x1 - q); hi = Math.max(hi, x1 + q) }
+	const len = Math.hypot(x1 - x0, y1 - y0)
+	if (len > 0) {
+		// between the two circles: 0 <= along <= len and |across| <= r, both linear in x
+		const ex = (x1 - x0) / len; const ey = (y1 - y0) / len
+		let s = -Infinity; let e = Infinity
+		const limit = (k, c, min, max) => { // min <= k * (x - x0) + c <= max
+			if (Math.abs(k) < 1e-12) { if (c < min || c > max) e = -Infinity; return }
+			const p = x0 + (min - c) / k; const q = x0 + (max - c) / k
+			s = Math.max(s, Math.min(p, q)); e = Math.min(e, Math.max(p, q))
+		}
+		limit(ex, (y - y0) * ey, 0, len)
+		limit(-ey, (y - y0) * ex, -r, r)
+		if (s <= e) { lo = Math.min(lo, s); hi = Math.max(hi, e) }
 	}
-	return out
+	return lo <= hi ? [lo, hi] : null
+}
+
+/**
+ * Vector eraser: cuts exactly the part of a stroke that the eraser touches while it moves from
+ * a to b with radius r. All other points stay as they are. Returns null if untouched, [] if nothing
+ * is left, otherwise an array with one new stroke item.
+ */
+export function eraseStrokePartially(it, ax, ay, bx, by, r) {
+	if (!bboxNear(itemBBox(it), ax, ay, bx, by, r)) return null
+	// Ink with round caps is a chain of circles, so its centre line must keep the distance r + half
+	// the width. With flat ends (highlighter) the cut is exactly as wide as the eraser.
+	const half = it.width / 2
+	const flat = it.cap === 'butt'
+	const rr = flat ? r : r + half
+	const h = flat ? half : 0
+	const reach = r + half
+	const x0 = Math.min(ax, bx) - reach; const x1 = Math.max(ax, bx) + reach
+	const y0 = Math.min(ay, by) - reach; const y1 = Math.max(ay, by) + reach
+	// what is left between two cuts, but too short to be seen as more than a speck
+	const speck = Math.min(r / 6, it.width)
+	const out = []
+	let touched = false
+	for (const p of it.paths) {
+		let run = [] // remaining piece that is being collected (only once the path has been cut)
+		let cut = false
+		let length = 0 // of that piece
+		const pieces = []
+		const flush = () => { if (run.length >= 4 && length > speck) pieces.push(run); run = []; length = 0 }
+		const single = p.length === 2 || isDot(p)
+		if (single) {
+			if (distToSeg2(p[0], p[1], ax, ay, bx, by) <= reach * reach) touched = true
+			else out.push(p)
+			continue
+		}
+		for (let i = 0; i + 3 < p.length; i += 2) {
+			const px = p[i]; const py = p[i + 1]; const qx = p[i + 2]; const qy = p[i + 3]
+			const dx = qx - px; const dy = qy - py
+			const len = Math.hypot(dx, dy)
+			let range = null
+			if (len > 0 && !(Math.max(px, qx) < x0 || Math.min(px, qx) > x1 || Math.max(py, qy) < y0 || Math.min(py, qy) > y1)) {
+				const ux = dx / len; const uy = dy / len
+				range = touchedRange((ax - px) * ux + (ay - py) * uy, (ay - py) * ux - (ax - px) * uy, (bx - px) * ux + (by - py) * uy, (by - py) * ux - (bx - px) * uy, rr, h)
+				if (range && (range[1] < 0 || range[0] > len)) range = null
+			}
+			if (!range) {
+				if (cut) {
+					if (!run.length) run.push(px, py)
+					run.push(qx, qy)
+				}
+				length += len
+				continue
+			}
+			if (!cut) {
+				// first cut in this path: everything before it stays
+				cut = touched = true
+				run = p.slice(0, i + 2)
+			}
+			if (range[0] > 0) {
+				if (!run.length) run.push(px, py)
+				run.push(px + dx * range[0] / len, py + dy * range[0] / len)
+				length += range[0]
+			}
+			flush()
+			if (range[1] < len) {
+				run.push(px + dx * range[1] / len, py + dy * range[1] / len, qx, qy)
+				length = len - range[1]
+			}
+		}
+		if (cut) { flush(); out.push(...pieces) } else out.push(p)
+	}
+	if (!touched) return null
+	if (!out.length) return []
+	const { shape, geom, ...rest } = it // a cut shape is a plain stroke, no longer editable as a shape
+	return [{ ...rest, id: uid(), paths: out }]
+}
+
+/** all points of a path at the same place */
+export function isDot(p) {
+	for (let i = 2; i < p.length; i += 2) if (p[i] !== p[0] || p[i + 1] !== p[1]) return false
+	return true
 }
 
 /** Ramer–Douglas–Peucker on a flat [x,y,...] array. */
@@ -164,24 +245,6 @@ export function simplify(p, eps) {
 	const out = []
 	for (let i = 0; i < n; i++) if (keep[i]) out.push(p[2 * i], p[2 * i + 1])
 	return out
-}
-
-/** Apply an affine matrix [a,b,c,d,e,f] to an item (used for image rotate / flip / crop). */
-export function transformItem(it, m) {
-	const [a, b, c, d, e, f] = m
-	const X = (x, y) => a * x + c * y + e
-	const Y = (x, y) => b * x + d * y + f
-	if (it.type === 'stroke') {
-		return {
-			...it,
-			paths: it.paths.map((p) => {
-				const q = new Array(p.length)
-				for (let i = 0; i < p.length; i += 2) { q[i] = X(p[i], p[i + 1]); q[i + 1] = Y(p[i], p[i + 1]) }
-				return q
-			}),
-		}
-	}
-	return { ...it, x: X(it.x, it.y), y: Y(it.x, it.y), ux: a * it.ux + c * it.uy, uy: b * it.ux + d * it.uy, vx: a * it.vx + c * it.vy, vy: b * it.vx + d * it.vy }
 }
 
 export function invert([a, b, c, d, e, f]) {

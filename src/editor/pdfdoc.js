@@ -1,22 +1,53 @@
 // SPDX-FileCopyrightText: 2026 TRGamer-tech
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// PDF loading and rendering (pdf.js). Writing lives in pdfsave.js (loaded on demand).
+// PDF loading and rendering (pdf.js). Writing lives in pdfupdate.js and pdfsave.js.
 
 import * as pdfjs from 'pdfjs-dist'
+import { MARKER, buildUpdate, checkUpdate, splitUpdate } from './pdfupdate.js'
+import { needsFont, parseFont } from './pdffont.js'
 
-const MARKER = 'ZeichenbrettData'
 const loadSaver = () => import('./pdfsave.js')
 
-/** Build the annotated PDF (lazy-loads pdf-lib) */
-export async function exportPdf(cleanBytes, model, opts) {
-	return (await loadSaver()).exportPdf(cleanBytes, model, opts)
+/**
+ * Build the annotated PDF.
+ * @param {object} doc  result of openPdf()
+ * @param {import('./model.js').Model} model
+ * @return {Promise<{ blob: Blob, missing: string }>}  missing = characters that were replaced by "?"
+ */
+export async function exportPdf(doc, model) {
+	const clean = await doc.cleanBytes()
+	const blob = (...parts) => new Blob(parts, { type: 'application/pdf' })
+	if (model.isEmpty()) return { blob: blob(clean), missing: '' } // nothing drawn: the original, byte for byte
+	if (doc.access === 'encrypted') throw new Error('encrypted')
+	const missing = new Set()
+	const font = model.layers.some((l) => l.items.some((it) => it.type === 'text' && needsFont(it.text))) ? await loadFont() : null
+	if (doc.access === 'append') {
+		try {
+			const update = await buildUpdate(clean, model, doc.pages.length, async (i) => doc.pages[i], font, missing, doc.balances)
+			return { blob: blob(clean, update), missing: [...missing].join('') }
+		} catch (e) {
+			console.info('[zeichenbrett] rewriting the whole PDF:', e?.message)
+		}
+	}
+	missing.clear()
+	const bytes = await (await loadSaver()).exportPdf(clean, model, doc.pages.length, font, missing)
+	return { blob: blob(bytes), missing: [...missing].join('') }
 }
 
+let fontPromise = null
+/** Liberation Sans for characters that Helvetica does not have; null if it cannot be loaded */
+function loadFont() {
+	fontPromise ||= fetch(resourceBase + 'standard_fonts/LiberationSans-Regular.ttf')
+		.then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))))
+		.then((b) => parseFont(new Uint8Array(b)))
+		.catch((e) => { fontPromise = null; console.warn('[zeichenbrett] font', e); return null })
+	return fontPromise
+}
 
 let resourceBase = ''
 
 /** @param {string} workerUrl  @param {string} base URL of js/pdfjs/ (with trailing slash) */
-export function setPdfWorker(workerUrl, base) {
+export function setPdfFiles(workerUrl, base) {
 	pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 	resourceBase = base
 }
@@ -37,10 +68,28 @@ function hwa() {
 	try { return localStorage.getItem('zeichenbrett.hwa') !== '0' } catch (e) { return true }
 }
 
-export async function openPdf(bytes, onProgress) {
+/** Start the pdf.js worker, so that it is ready when the file has arrived */
+export function startWorker() {
+	const worker = new pdfjs.PDFWorker()
+	worker.promise.catch(() => { /* closed while loading */ })
+	return worker
+}
+
+/**
+ * Open a PDF.
+ * @param {Uint8Array} bytes  taken over, not usable afterwards
+ * @param {object} worker  from startWorker(), ended by the caller
+ * @param {(wrong: boolean) => Promise<string|null>} askPassword
+ */
+export async function openPdf(bytes, worker, askPassword) {
 	let clean = bytes
 	let layersJson = null
-	if (containsAscii(bytes, '/' + MARKER)) {
+	const own = await splitUpdate(bytes)
+	if (own) {
+		clean = bytes.subarray(0, own.base)
+		layersJson = own.json
+	} else if (containsAscii(bytes, '/' + MARKER)) {
+		// saved by version 1.7 or older, or changed by another program afterwards
 		try {
 			const res = await (await loadSaver()).stripBytes(bytes)
 			if (res.clean) {
@@ -48,11 +97,15 @@ export async function openPdf(bytes, onProgress) {
 				clean = res.clean
 			}
 		} catch (e) {
-			console.warn('[zeichenbrett] Konnte gespeicherte Ebenen nicht lesen', e)
+			console.warn('[zeichenbrett] the stored drawing could not be read', e)
 		}
 	}
+	// How can it be saved? 'append' (fast), 'rewrite' (the whole file, with pdf-lib) or 'encrypted' (not at all)
+	const access = await checkUpdate(clean).then(() => 'append', (e) => (e?.message === 'encrypted' ? 'encrypted' : 'rewrite'))
 	const task = pdfjs.getDocument({
-		data: clean.slice(), // pdf.js transfers (detaches) the buffer
+		// pdf.js takes the buffer over (no copy, except to cut off our update), see cleanBytes()
+		data: clean,
+		worker,
 		isEvalSupported: false,
 		enableXfa: false,
 		disableAutoFetch: true,
@@ -64,30 +117,48 @@ export async function openPdf(bytes, onProgress) {
 		// GPU-backed scratch canvases (soft masks, transparency groups), as in Firefox's viewer
 		enableHWA: hwa(),
 	})
-	if (onProgress) task.onProgress = onProgress
-	const pdf = await task.promise
-	const pages = []
-	for (let i = 1; i <= pdf.numPages; i += 16) {
-		const batch = []
-		for (let k = i; k < Math.min(i + 16, pdf.numPages + 1); k++) batch.push(pdf.getPage(k))
-		pages.push(...await Promise.all(batch))
+	task.onPassword = async (answer, reason) => {
+		const password = await askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD)
+		answer(password === null ? new Error('no password') : password)
 	}
+	const pdf = await task.promise
+	// a damaged page must not keep the others from being shown
+	const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1).catch((e) => {
+		console.warn('[zeichenbrett] page ' + (i + 1), e)
+		return null
+	})))
+	if (!pages.some(Boolean)) throw new Error('no pages')
 	let ocConfig = null
 	try { ocConfig = await pdf.getOptionalContentConfig() } catch (e) { /* ignore */ }
-	return { pdf, pages, cleanBytes: clean, layersJson, ocConfig }
+	return {
+		pdf,
+		pages,
+		access,
+		layersJson,
+		ocConfig,
+		balances: new Map(),
+		cleanBytes: () => pdf.getData(), // the original file is kept once, in the pdf.js worker
+		/** Files that have to be rewritten: is pdf-lib able to do that? Loads it on the way. */
+		async canSave() {
+			if (access !== 'rewrite') return access === 'append'
+			const saver = await loadSaver()
+			return saver.checkRewrite(await pdf.getData(), pages.length).then(() => true, () => false)
+		},
+	}
 }
-
 
 export function pdfSource({ pages, ocConfig }) {
 	const vpCache = new Map()
-	const base = pages.map((p) => p.getViewport({ scale: 1 }))
-	let ocPromise = ocConfig ? Promise.resolve(ocConfig) : undefined
+	const known = pages.find(Boolean).getViewport({ scale: 1 })
+	const sizes = pages.map((p) => { const v = p?.getViewport({ scale: 1 }) || known; return { w: v.width, h: v.height } })
+	const ocPromise = ocConfig ? Promise.resolve(ocConfig) : undefined
 	return {
 		kind: 'pdf',
 		count: pages.length,
-		size: (i) => ({ w: base[i].width, h: base[i].height }),
+		size: (i) => sizes[i],
 		/** doc units -> page CSS pixels */
 		transform(i, scale) {
+			if (!pages[i]) return [scale, 0, 0, -scale, 0, sizes[i].h * scale] // damaged page
 			const key = i + ':' + scale
 			let vp = vpCache.get(key)
 			if (!vp) {
@@ -105,6 +176,13 @@ export function pdfSource({ pages, ocConfig }) {
 		 */
 		render(i, canvas, scale, region, gate) {
 			const page = pages[i]
+			if (!page) { // damaged: an empty page
+				canvas.width = canvas.height = 1
+				const c = canvas.getContext('2d')
+				c.fillStyle = '#fff'
+				c.fillRect(0, 0, 1, 1)
+				return { promise: Promise.resolve(), cancel() {} }
+			}
 			const full = page.getViewport({ scale })
 			const vp = region ? page.getViewport({ scale, offsetX: -region.x, offsetY: -region.y }) : full
 			canvas.width = region ? region.w : Math.max(1, Math.floor(full.width))
@@ -125,21 +203,14 @@ export function pdfSource({ pages, ocConfig }) {
 					boxes.minX(idx) <= maxX && boxes.maxX(idx) >= minX && boxes.minY(idx) <= maxY && boxes.maxY(idx) >= minY
 			}
 			const task = page.render(params)
+			// when a render is cancelled, pdf.js keeps the boxes recorded so far, and everything after
+			// them would be missing in region renders
+			if (params.recordOperations) task.promise.catch(() => { page.recordedBBoxes = null })
 			// lets the viewer pause rendering between slices while the user interacts
 			if (gate) task.onContinue = gate
 			return { promise: task.promise, cancel: () => task.cancel(), filtered: !!params.operationsFilter }
 		},
-		ocGroups() {
-			if (!ocConfig) return []
-			const out = []
-			try {
-				for (const [id, g] of ocConfig) out.push({ id, name: g.name || id, visible: g.visible })
-			} catch (e) { /* older pdf.js */ }
-			return out
-		},
-		setOcVisible(id, v) {
-			ocConfig.setVisibility(id, v)
-			ocPromise = Promise.resolve(ocConfig)
-		},
+		/** let pdf.js free the parsed page and its images, rendering it again parses it again */
+		release: (i) => pages[i]?.cleanup(),
 	}
 }

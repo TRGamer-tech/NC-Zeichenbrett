@@ -56,6 +56,11 @@ const HOLD_SLOP = 6 // px the pointer may wobble while holding still
 const PEN_ERASE_BUTTONS = 2 | 32 // barrel button, eraser end
 const SBTN_GAP_MS = 300 // Samsung side button: released when no "pressed" hover event came for this long
 const SBTN_CLICK_MS = 1000 // a press shorter than this is a click; longer holds do nothing
+// A second finger starts a pinch only while the first one has just begun. Later on it is a palm or
+// a stray contact, and must not throw away the stroke that is being drawn.
+const PINCH_MS = 350
+const PINCH_SLOP = 24
+const PALM_MS = 1000 // a touch this soon after the pen was near the screen is probably the hand
 
 /** pen side button / eraser end pressed? (button 2 / 5 on down, bitmask 2 / 32 always) */
 const penErases = (e) => e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & PEN_ERASE_BUTTONS) !== 0)
@@ -68,33 +73,63 @@ export class Tools {
 		this.hooks = hooks
 		this.pointers = new Map()
 		this.action = null
-		this.hover = null
 		this.spaceDown = false
+		this.lastPen = -Infinity
+		// circle that shows what the eraser removes: an element, moving it costs nothing
+		this.eraser = document.createElement('div')
+		this.eraser.className = 'zb-eraser'
+		viewer.stage.append(this.eraser)
 		const sc = viewer.scroller
 		sc.addEventListener('pointerdown', (e) => this.onDown(e))
 		sc.addEventListener('pointermove', (e) => this.onMove(e))
 		sc.addEventListener('pointerup', (e) => this.onUp(e))
 		sc.addEventListener('pointercancel', (e) => this.onUp(e))
-		sc.addEventListener('pointerleave', () => { this.hover = null; this.v.requestLive() })
+		sc.addEventListener('pointerleave', () => this.showEraser(null))
 		sc.addEventListener('wheel', (e) => this.onWheel(e), { passive: false })
 		sc.addEventListener('contextmenu', (e) => e.preventDefault())
 		viewer.liveDraw = (ctx) => this.drawLive(ctx)
-		// text frames and their resize handles live on the live layer: keep them in sync
+		viewer.liveAppend = (ctx, view) => this.appendLive(ctx, view)
+		viewer.liveWanted = () => this.s.tool === 'text' || !!(this.sel && this.s.tool === 'shape')
+			|| this.action?.type === 'draw' || this.action?.type === 'shape'
 		// text frames and shape handles live on the live layer: redraw them when the drawing changes
 		// (otherwise the handles of an erased or undone shape stay until the next pointer move)
 		model.onChange(() => { if (this.s.tool === 'text' || this.sel) this.v.requestLive() })
 		this.updateCursor()
 	}
 
-	setTool(t) {
-		this.cancelAction()
+	destroy() {
+		this.stopInertia()
+		clearTimeout(this.sbtn?.timer)
+		clearTimeout(this.action?.holdTimer)
+		this.sbtn = this.action = null
+	}
+
+	setTool(tool) {
+		this.finishAction()
 		this.sel = null
-		this.s.tool = t
+		this.s.tool = tool
+		this.showEraser(null)
 		this.updateCursor()
+		this.v.requestLive()
 	}
 
 	updateCursor() {
 		this.v.scroller.style.cursor = this.spaceDown ? 'grab' : this.s.tool === 'eraser' ? 'none' : this.s.tool === 'text' ? 'text' : 'crosshair'
+	}
+
+	/** eraser circle at the pointer, or hidden */
+	showEraser(e) {
+		if (!e) {
+			if (this.eraserShown) this.eraser.style.display = 'none'
+			this.eraserShown = false
+			return
+		}
+		const r = this.v.stageRect()
+		const d = this.s.eraserSize
+		if (!this.eraserShown || this.eraserSize !== d) Object.assign(this.eraser.style, { display: 'block', width: d + 'px', height: d + 'px' })
+		this.eraserShown = true
+		this.eraserSize = d
+		this.eraser.style.transform = `translate(${e.clientX - r.left - d / 2}px, ${e.clientY - r.top - d / 2}px)`
 	}
 
 	/** length in document units for a length in screen pixels at the current zoom */
@@ -102,12 +137,12 @@ export class Tools {
 
 	touches() { return [...this.pointers.values()].filter((p) => p.type === 'touch') }
 
-	/** topmost text field under a document point (visible, unlocked layers only) */
+	/** topmost text field under a document point (visible layers only) */
 	findText(pt) {
 		const r = this.docLen(6)
 		for (let li = this.model.layers.length - 1; li >= 0; li--) {
 			const layer = this.model.layers[li]
-			if (!layer.visible || layer.locked) continue
+			if (!layer.visible) continue
 			for (let k = layer.items.length - 1; k >= 0; k--) {
 				const it = layer.items[k]
 				if (it.type === 'text' && it.page === pt.page && itemHit(it, pt.x, pt.y, pt.x, pt.y, r)) return it
@@ -138,9 +173,9 @@ export class Tools {
 		if (dt <= 0) return
 		let vx = (b.x - a.x) / dt; let vy = (b.y - a.y) / dt // px per ms
 		let last = now
-		const step = (t) => {
-			const ms = Math.min(32, t - last)
-			last = t
+		const step = (time) => {
+			const ms = Math.min(32, Math.max(0, time - last))
+			last = time
 			this.v.scroller.scrollLeft -= vx * ms
 			this.v.scroller.scrollTop -= vy * ms
 			const decay = Math.pow(0.995, ms)
@@ -154,42 +189,56 @@ export class Tools {
 	onWheel(e) {
 		if (e.ctrlKey || e.metaKey) {
 			e.preventDefault()
-			this.v.zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)), e.clientX, e.clientY)
+			// pinching on a trackpad arrives as many small steps, a mouse wheel as few large ones
+			const k = e.deltaMode === 1 ? 0.05 : Math.abs(e.deltaY) < 40 ? 0.008 : 0.0025
+			this.v.zoomBy(Math.exp(-e.deltaY * k), e.clientX, e.clientY)
 		}
 	}
 
 	onDown(e) {
-		this.v.interacting(300)
+		const isPen = e.pointerType === 'pen'
+		const isTouch = e.pointerType === 'touch'
+		if (isPen) this.lastPen = performance.now()
+		// the scrollbars belong to the browser
+		const sc = this.v.scroller
+		const box = sc.getBoundingClientRect()
+		if (e.clientX - box.left >= sc.clientWidth || e.clientY - box.top >= sc.clientHeight) return
 		if (this.sbtn) { clearTimeout(this.sbtn.timer); this.sbtn = null } // touching: not a button click
 		this.stopInertia()
-		if (e.pointerType === 'pen' && !this.s.penSeen) {
+		if (isPen && !this.s.penSeen) {
 			this.s.penSeen = true
 			this.hooks.onPenDetected?.()
 		}
 		// palm rejection: while the pen is on the screen, ignore touches completely
-		if (e.pointerType === 'touch' && this.action?.pointerType === 'pen') return
+		if (isTouch && this.action?.pointerType === 'pen') return
 		this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
-		try { this.v.scroller.setPointerCapture(e.pointerId) } catch (er) { /* ignore */ }
+		try { sc.setPointerCapture(e.pointerId) } catch (er) { /* ignore */ }
 		e.preventDefault()
+		if (!this.action) this.hooks.onPointerDown?.()
 
-		if (e.pointerType === 'touch' && this.touches().length >= 2) {
-			// second finger: drop the stroke the first finger started, zoom/pan instead
-			this.cancelAction()
-			const two = this.touches().slice(0, 2)
-			this.action = { type: 'pinch', last: pinchInfo(two) }
+		if (isTouch && this.touches().length >= 2) {
+			const a = this.action
+			if (a && a.type !== 'pinch' && a.type !== 'pan' && performance.now() - a.t0 > PINCH_MS && a.far > PINCH_SLOP) return
+			// second finger: drop what the first finger has started, zoom / pan instead
+			this.abortAction()
+			this.action = { type: 'pinch', last: pinchInfo(this.touches()) }
 			return
 		}
-		if (this.action?.type === 'pinch') return
+		// the hand was down before the pen: the pen always wins
+		if (isPen && this.action && this.action.pointerType !== 'pen') this.abortAction()
+		if (this.action) return // one thing at a time
 
-		const isPen = e.pointerType === 'pen'
+		const start = { id: e.pointerId, pointerType: e.pointerType, t0: performance.now(), cx: e.clientX, cy: e.clientY, far: 0 }
 		// with the text tool a finger may also place text: tap vs. drag is decided on the way
-		const grip = this.s.tool === 'shape' && !this.spaceDown && e.button <= 0 ? this.shapeHandleAt(e.clientX, e.clientY, e.pointerType) : null
-		const fingerPans = e.pointerType === 'touch' && !this.fingerDraws() && this.s.tool !== 'text' && !grip
+		const palm = isTouch && performance.now() - this.lastPen < PALM_MS
+		const grip = this.s.tool === 'shape' && !this.spaceDown && e.button <= 0 && !palm ? this.shapeHandleAt(e.clientX, e.clientY, e.pointerType) : null
+		const fingerPans = isTouch && !this.fingerDraws() && this.s.tool !== 'text' && !grip
 		if (e.button === 1 || (e.button === 2 && !isPen) || this.spaceDown || fingerPans) {
-			this.action = { type: 'pan', id: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, samples: [] }
-			this.v.scroller.style.cursor = 'grabbing'
+			this.action = { ...start, type: 'pan', x: e.clientX, y: e.clientY, samples: [] }
+			sc.style.cursor = 'grabbing'
 			return
 		}
+		this.v.interacting(300) // hold back page rendering, the first strokes must not stutter
 		// Pen side (barrel) button or eraser end (Surface Pen, Lenovo/Wacom pens, S Pen):
 		// browsers report them as button 2 / 5 or only in the `buttons` bitmask (2 / 32).
 		const penEraser = penErases(e)
@@ -198,29 +247,31 @@ export class Tools {
 		const pt = this.v.toDoc(e.clientX, e.clientY)
 		if (this.s.tool === 'text' && !penEraser) {
 			this.hooks.beforeTextPointer?.()
-			const grip = this.textHandleAt(e.clientX, e.clientY, e.pointerType)
-			if (grip) {
-				const it = grip.item
-				const p0 = this.v.toDoc(e.clientX, e.clientY, it.page)
+			const hit = this.findText(pt)
+			const handle = this.textHandleAt(e.clientX, e.clientY, e.pointerType)
+			// the reach of the handle covers all of a short text: inside the text only its very corner resizes
+			if (handle && (handle.item !== hit || handle.dist <= 10)) {
+				const it = handle.item
 				this.model.beginGesture()
-				this.action = { type: 'textResize', id: e.pointerId, pointerType: e.pointerType, item: it, layer: grip.layer, page: it.page, p0: this.alongDiagonal(it, p0) }
+				this.action = { ...start, type: 'textResize', item: it, layer: handle.layer, page: it.page, p0: this.alongDiagonal(it, this.v.toDoc(e.clientX, e.clientY, it.page)) }
 				return
 			}
-			const hit = this.findText(pt)
-			this.action = { type: 'text', id: e.pointerId, pointerType: e.pointerType, cx: e.clientX, cy: e.clientY, x: e.clientX, y: e.clientY, pt, hit, page: hit ? hit.page : pt.page, samples: [] }
+			this.action = { ...start, type: 'text', x: e.clientX, y: e.clientY, pt, hit, page: hit ? hit.page : pt.page, samples: [] }
+			if (hit) {
+				const [hx, hy] = this.v.docToClient(hit.page, hit.x, hit.y)
+				this.action.grab = [hx - e.clientX, hy - e.clientY]
+			}
 			return
 		}
 		if (penEraser || this.s.tool === 'eraser') {
-			this.model.beginGesture()
-			this.action = { type: 'erase', id: e.pointerId, page: pt.page, lx: pt.x, ly: pt.y, pointerType: e.pointerType }
-			this.eraseTo(pt.x, pt.y)
+			this.startErasing(e, pt, start)
 			return
 		}
-		if (grip && !penEraser) {
-			// drag a handle of the selected shape: move or resize it
-			const it = grip.item
+		if (grip) {
+			// drag a handle of the selected shape: move or resize it (after a small movement, and
+			// without jumping to the pointer if it was not hit exactly)
 			this.model.beginGesture()
-			this.action = { type: 'shapeEdit', id: e.pointerId, pointerType: e.pointerType, item: it, layer: grip.layer, kind: grip.kind, page: it.page, p0: this.v.toDoc(e.clientX, e.clientY, it.page) }
+			this.action = { ...start, type: 'shapeEdit', item: grip.item, layer: grip.layer, kind: grip.kind, page: grip.item.page, grab: [grip.c[0] - e.clientX, grip.c[1] - e.clientY] }
 			return
 		}
 		if (!pt.inside) {
@@ -229,18 +280,27 @@ export class Tools {
 		}
 		if (this.s.tool === 'shape') {
 			// a drag always draws a new shape; a tap selects the shape under it (see onUp)
-			this.action = { type: 'shape', id: e.pointerId, page: pt.page, shape: this.s.shape, a: [pt.x, pt.y], b: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType, cx: e.clientX, cy: e.clientY, far: 0 }
+			this.action = { ...start, type: 'shape', page: pt.page, shape: this.s.shape, a: [pt.x, pt.y], b: [pt.x, pt.y], shift: e.shiftKey }
 			this.armHold(this.action, e.clientX, e.clientY)
 			return
 		}
-		this.action = { type: 'draw', id: e.pointerId, page: pt.page, tool: this.s.tool, pts: [pt.x, pt.y], shift: e.shiftKey, pointerType: e.pointerType }
+		this.action = { ...start, type: 'draw', page: pt.page, tool: this.s.tool, pts: [pt.x, pt.y], shift: e.shiftKey }
 		this.v.requestLive()
 	}
 
+	startErasing(e, pt, start) {
+		this.model.beginGesture()
+		this.action = { ...start, type: 'erase', page: pt.page, lx: pt.x, ly: pt.y }
+		this.eraseTo(pt.x, pt.y)
+	}
+
 	onMove(e) {
-		if (this.action) this.v.interacting()
+		if (e.pointerType === 'pen') this.lastPen = performance.now()
+		if (this.action && this.action.type !== 'pan') this.v.interacting()
 		const p = this.pointers.get(e.pointerId)
 		if (p) { p.x = e.clientX; p.y = e.clientY }
+		// The button or pen was released without a pointerup (e.g. while a browser dialog was open)
+		if (this.action?.id === e.pointerId && e.buttons === 0 && e.pointerType !== 'touch') this.onUp(e)
 		// Samsung side button (see the top of this file): "pressed" while hovering, without a pointerdown
 		if (e.pointerType === 'pen' && (e.buttons & 1) && e.pressure === 0 && !this.pointers.has(e.pointerId) && !this.action) {
 			const now = performance.now()
@@ -256,12 +316,8 @@ export class Tools {
 		// eraser circle: eraser tool, or the pen with its side button held (also while hovering)
 		const penErase = penErases(e)
 		if (e.pointerType !== 'touch' && (this.s.tool === 'eraser' || penErase || (this.action?.type === 'erase' && this.action.id === e.pointerId))) {
-			this.hover = { x: e.clientX, y: e.clientY }
-			this.v.requestLive()
-		} else if (this.hover && e.pointerType !== 'touch') {
-			this.hover = null
-			this.v.requestLive()
-		}
+			this.showEraser(e)
+		} else if (e.pointerType !== 'touch') this.showEraser(null)
 		let a = this.action
 		if (!a && this.s.tool === 'text' && e.pointerType === 'mouse' && !this.spaceDown) {
 			this.v.scroller.style.cursor = this.textHandleAt(e.clientX, e.clientY, 'mouse') ? 'nwse-resize' : 'text'
@@ -271,46 +327,41 @@ export class Tools {
 			this.v.scroller.style.cursor = !h ? 'crosshair' : h.kind === 'move' ? 'move' : 'grab'
 		}
 		if (!a) return
-		// side button pressed in the middle of a stroke / shape: drop it and erase from here on
-		if (penErase && a.id === e.pointerId && (a.type === 'draw' || a.type === 'shape')) {
-			this.cancelAction()
-			const pt = this.v.toDoc(e.clientX, e.clientY, a.page)
-			this.model.beginGesture()
-			a = this.action = { type: 'erase', id: e.pointerId, page: a.page, lx: pt.x, ly: pt.y, pointerType: e.pointerType }
-		}
 		if (a.type === 'pinch') {
-			const two = this.touches().slice(0, 2)
+			const two = this.touches()
 			if (two.length < 2) return
 			const now = pinchInfo(two)
-			if (a.last.d > 0) this.v.zoomBy(now.d / a.last.d, now.x, now.y)
-			this.v.scroller.scrollLeft -= now.x - a.last.x
-			this.v.scroller.scrollTop -= now.y - a.last.y
+			this.v.zoomBy(a.last.d > 0 && now.d > 0 ? now.d / a.last.d : 1, now.x, now.y, now.x - a.last.x, now.y - a.last.y)
 			a.last = now
 			return
 		}
 		if (a.id !== e.pointerId) return
+		a.far = Math.max(a.far, Math.hypot(e.clientX - a.cx, e.clientY - a.cy))
+		// side button pressed in the middle of a stroke / shape: drop it and erase from here on
+		if (penErase && (a.type === 'draw' || a.type === 'shape')) {
+			this.abortAction()
+			this.startErasing(e, this.v.toDoc(e.clientX, e.clientY, a.page), a)
+			a = this.action
+		}
 		if (a.type === 'pan') {
 			this.v.scroller.scrollLeft -= e.clientX - a.x
 			this.v.scroller.scrollTop -= e.clientY - a.y
-			a.x = e.clientX; a.y = e.clientY
-			a.samples.push({ t: performance.now(), x: e.clientX, y: e.clientY })
-			if (a.samples.length > 8) a.samples.shift()
+			this.sample(a, e)
 			return
 		}
 		if (a.type === 'textResize') {
+			if (a.far < TAP_SLOP) return
 			// scale with the corner handle, the top-left corner stays put
 			const it = a.item
 			const now = this.alongDiagonal(it, this.v.toDoc(e.clientX, e.clientY, a.page))
 			const f = a.p0 > 0 ? now / a.p0 : 1
-			const size = Math.min(Math.max(it.size * f, this.docLen(6)), it.size * 20)
+			const size = Math.min(Math.max(it.size * f, Math.min(it.size, this.docLen(6))), it.size * 20)
 			const k = size / it.size
-			const next = { ...it, size, w: it.w * k, h: it.h * k }
-			this.model.gestureSetItems(a.layer, a.layer.items.map((x) => (x.id === it.id ? next : x)))
-			this.v.requestLive()
+			this.changeItem(a, { ...it, size, w: it.w * k, h: it.h * k })
 			return
 		}
 		if (a.type === 'text') {
-			if (!a.moved && Math.hypot(e.clientX - a.cx, e.clientY - a.cy) < TAP_SLOP) return
+			if (a.far < TAP_SLOP) return
 			if (!a.moved) {
 				a.moved = true
 				if (a.hit) {
@@ -319,52 +370,89 @@ export class Tools {
 				}
 			}
 			if (a.hit && a.layer) {
-				// move the text field with the pointer
-				const now = this.v.toDoc(e.clientX, e.clientY, a.page)
-				const moved = { ...a.hit, x: a.hit.x + now.x - a.pt.x, y: a.hit.y + now.y - a.pt.y }
-				this.model.gestureSetItems(a.layer, a.layer.items.map((it) => (it.id === a.hit.id ? moved : it)))
+				this.changeItem(a, this.movedText(a.hit, e.clientX, e.clientY, a.grab))
 			} else {
 				// drag on empty space: scroll
 				this.v.scroller.scrollLeft -= e.clientX - a.x
 				this.v.scroller.scrollTop -= e.clientY - a.y
-				a.samples.push({ t: performance.now(), x: e.clientX, y: e.clientY })
-				if (a.samples.length > 8) a.samples.shift()
 			}
-			a.x = e.clientX; a.y = e.clientY
+			this.sample(a, e)
 			this.v.requestLive()
 			return
 		}
 		if (a.type === 'shapeEdit') {
+			if (a.far < (a.pointerType === 'touch' ? TAP_SLOP : 3)) return
 			const it = a.item
-			const g = this.editGeom(it, it.geom, a.kind, a.p0, this.v.toDoc(e.clientX, e.clientY, a.page))
-			const next = shapeItem(it.shape, g, it)
-			this.model.gestureSetItems(a.layer, a.layer.items.map((x) => (x.id === it.id ? next : x)))
-			this.v.requestLive()
+			const x = e.clientX + a.grab[0]; const y = e.clientY + a.grab[1]
+			if (a.kind === 'move') this.changeItem(a, this.movedShape(it, x, y))
+			else this.changeItem(a, shapeItem(it.shape, this.editGeom(it, it.geom, a.kind, this.v.toDoc(x, y, a.page)), it))
 			return
 		}
 		if (a.type === 'shape') {
 			const pt = this.v.toDoc(e.clientX, e.clientY, a.page)
 			a.b = [pt.x, pt.y]
-			a.far = Math.max(a.far, Math.hypot(e.clientX - a.cx, e.clientY - a.cy))
 			if (a.far >= TAP_SLOP && this.sel) this.sel = null // drawing a new shape: drop the selection
 			a.shift = e.shiftKey
 			if (!a.perfect && Math.hypot(e.clientX - a.hx, e.clientY - a.hy) > HOLD_SLOP) this.armHold(a, e.clientX, e.clientY)
 			this.v.requestLive()
 			return
 		}
+		if (a.type === 'erase') {
+			// erasing continues on the next page
+			const over = this.v.toDoc(e.clientX, e.clientY)
+			if (over.inside && over.page !== a.page) { a.page = over.page; a.lx = over.x; a.ly = over.y }
+		}
 		const evs = e.getCoalescedEvents?.() || []
+		const toDoc = this.v.docMapper(a.page)
 		for (const ev of (evs.length ? evs : [e])) {
-			const pt = this.v.toDoc(ev.clientX, ev.clientY, a.page)
+			const [x, y] = toDoc(ev.clientX, ev.clientY)
 			if (a.type === 'erase') {
-				this.eraseTo(pt.x, pt.y)
+				this.eraseTo(x, y)
 			} else {
 				a.shift = ev.shiftKey
 				const n = a.pts.length
-				if (Math.hypot(pt.x - a.pts[n - 2], pt.y - a.pts[n - 1]) >= this.docLen(0.75)) a.pts.push(pt.x, pt.y)
-				a.end = [pt.x, pt.y]
+				if (Math.hypot(x - a.pts[n - 2], y - a.pts[n - 1]) >= this.docLen(0.75)) a.pts.push(x, y)
+				a.end = [x, y]
 			}
 		}
 		this.v.requestLive()
+	}
+
+	sample(a, e) {
+		a.x = e.clientX; a.y = e.clientY
+		a.samples.push({ t: performance.now(), x: e.clientX, y: e.clientY })
+		if (a.samples.length > 8) a.samples.shift()
+	}
+
+	/** show the changed version of the item an action works on */
+	changeItem(a, next) {
+		this.model.gestureSetItems(a.layer, a.layer.items.map((x) => (x.id === next.id ? next : x)))
+		this.v.requestLive()
+	}
+
+	/** text field with its corner at client point (x, y) + grab; it can be moved to another page */
+	movedText(it, x, y, grab) {
+		const over = this.v.toDoc(x, y)
+		const page = over.inside ? over.page : it.page
+		// the point under the pointer stays on the page, so a text field can never get lost
+		const [cx, cy] = this.v.clampToPage(page, x, y)
+		const p = this.v.toDoc(cx + grab[0], cy + grab[1], page)
+		return { ...it, page, x: p.x, y: p.y, ...(page === it.page ? {} : this.v.screenAxes(page)) }
+	}
+
+	/** shape with its move grip at client point (x, y); it can be moved to another page */
+	movedShape(it, x, y) {
+		const g = it.geom
+		const old = this.shapeHandles(it).pop().c
+		const a = this.v.docToClient(it.page, ...g.a); const b = this.v.docToClient(it.page, ...g.b)
+		const mid = [(a[0] + b[0]) / 2 + x - old[0], (a[1] + b[1]) / 2 + y - old[1]]
+		const over = this.v.toDoc(...mid)
+		const page = over.inside ? over.page : it.page
+		const [cx, cy] = this.v.clampToPage(page, ...mid) // the middle stays on the page
+		const dx = x - old[0] + cx - mid[0]; const dy = y - old[1] + cy - mid[1]
+		const p = this.v.toDoc(a[0] + dx, a[1] + dy, page); const q = this.v.toDoc(b[0] + dx, b[1] + dy, page)
+		const geom = { ...g, a: [p.x, p.y], b: [q.x, q.y], axes: page === it.page ? g.axes : this.v.screenAxes(page) }
+		return shapeItem(it.shape, geom, { ...it, page })
 	}
 
 	onUp(e) {
@@ -372,48 +460,67 @@ export class Tools {
 		const a = this.action
 		if (!a) return
 		if (a.type === 'pinch') {
-			if (this.touches().length < 2) this.action = null
+			const left = this.touches()
+			if (left.length < 2) this.action = null
+			else a.last = pinchInfo(left) // one of three fingers: go on with the other two
 			return
 		}
 		if (a.id !== e.pointerId) return
-		this.action = null
+		const cancelled = e.type === 'pointercancel'
+		// The browser cancels a touch when it recognises a palm. A pen stroke that gets interrupted by
+		// the system is worth keeping, undo is one tap away.
+		if (cancelled && a.pointerType !== 'pen') { this.abortAction(); return }
 		if (a.type === 'pan') {
+			this.action = null
 			this.updateCursor()
-			if (a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
+			if (a.pointerType === 'touch') this.startInertia(a.samples)
+			return
 		}
-		else if (a.type === 'erase' || a.type === 'textResize') this.model.endGesture()
-		else if (a.type === 'text') {
-			if (a.moved && a.hit && a.layer) this.model.endGesture()
-			else if (a.moved && a.pointerType === 'touch' && e.type !== 'pointercancel') this.startInertia(a.samples)
-			else if (!a.moved && e.type !== 'pointercancel') {
-				// tap: edit the tapped text field, or create a new one (only on a page)
-				if (a.hit) this.hooks.onTextTap?.(a.hit, null)
-				else if (a.pt.inside) this.hooks.onTextTap?.(null, a.pt)
-			}
-		}
-		else if (a.type === 'shape') {
-			clearTimeout(a.holdTimer)
-			if (e.type === 'pointercancel') { /* nothing */ } else if (a.far < TAP_SLOP) {
-				// tap: select the shape under it (or nothing)
-				this.sel = this.shapeAt(this.v.toDoc(e.clientX, e.clientY, a.page), a.pointerType)?.id || null
-			} else {
-				const it = this.buildShape(a)
-				if (it) { this.model.addItem(it); this.sel = it.id }
-			}
-		}
-		else if (a.type === 'shapeEdit') this.model.endGesture()
-		else if (a.type === 'draw' && e.type !== 'pointercancel') {
-			const it = this.buildItem(a)
-			if (it) this.model.addItem(it)
+		if (cancelled && (a.type === 'text' || a.type === 'shape') && a.far < TAP_SLOP) { this.abortAction(); return }
+		if (a.type === 'text' && !a.moved) {
+			// tap: edit the tapped text field, or create a new one (only on a page)
+			this.action = null
+			if (a.hit) this.hooks.onTextTap?.(a.hit, null)
+			else if (a.pt.inside) this.hooks.onTextTap?.(null, a.pt)
+		} else if (a.type === 'textResize' && a.far < TAP_SLOP) {
+			this.abortAction()
+			this.hooks.onTextTap?.(a.item, null)
+		} else if (a.type === 'shape' && a.far < TAP_SLOP) {
+			// tap: select the shape under it (or nothing)
+			this.abortAction()
+			this.sel = this.shapeAt(this.v.toDoc(e.clientX, e.clientY, a.page), a.pointerType)?.id || null
+		} else {
+			this.finishAction()
+			if (a.type === 'text' && !a.hit && a.pointerType === 'touch') this.startInertia(a.samples)
 		}
 		this.v.requestLive()
 	}
 
-	cancelAction() {
-		clearTimeout(this.action?.holdTimer)
-		if (['erase', 'textResize', 'shapeEdit'].includes(this.action?.type)) this.model.endGesture()
-		if (this.action?.type === 'text' && this.action.moved && this.action.layer) this.model.endGesture()
+	/** end the running action and keep its result */
+	finishAction() {
+		const a = this.action
+		if (!a) return
 		this.action = null
+		clearTimeout(a.holdTimer)
+		if (a.type === 'draw') {
+			const it = this.buildItem(a)
+			if (it) this.model.addItem(it)
+		} else if (a.type === 'shape') {
+			const it = a.far >= TAP_SLOP ? this.buildShape(a) : null
+			if (it) { this.model.addItem(it); this.sel = it.id }
+		} else if (a.type === 'pan') this.updateCursor()
+		else if (['erase', 'textResize', 'shapeEdit', 'text'].includes(a.type)) this.model.endGesture()
+		this.v.requestLive()
+	}
+
+	/** end the running action as if it had never happened */
+	abortAction() {
+		const a = this.action
+		if (!a) return
+		this.action = null
+		clearTimeout(a.holdTimer)
+		if (['erase', 'textResize', 'shapeEdit', 'text'].includes(a.type)) this.model.abortGesture()
+		if (a.type === 'pan') this.updateCursor()
 		this.v.requestLive()
 	}
 
@@ -424,17 +531,19 @@ export class Tools {
 			pts = [a.pts[0], a.pts[1], ...snapLine(a.pts[0], a.pts[1], a.end[0], a.end[1])]
 		} else {
 			pts = a.pts.slice()
-			if (pts.length === 2) pts.push(pts[0] + this.docLen(0.01), pts[1]) // a dot
+			if (pts.length === 2) {
+				if (marker) return null // flat ends: a tap would only leave a hairline
+				pts.push(pts[0] + this.docLen(0.01), pts[1]) // a dot
+			}
 			pts = simplify(pts, this.docLen(0.35))
 		}
-		return {
-			id: uid(), type: 'stroke', page: a.page, tool: a.tool, paths: [pts],
-			color: this.s.color,
-			width: this.docLen(marker ? this.s.markerWidth : this.s.width),
-			opacity: marker ? 0.4 : 1,
-			blend: marker ? 'multiply' : undefined,
-			cap: marker ? 'butt' : 'round',
-		}
+		return { id: uid(), type: 'stroke', page: a.page, tool: a.tool, paths: [pts], ...this.strokeStyle(a.tool) }
+	}
+
+	strokeStyle(tool) {
+		return tool === 'marker'
+			? { color: this.s.color, width: this.docLen(this.s.markerWidth), opacity: 0.4, blend: 'multiply', cap: 'butt' }
+			: { color: this.s.color, width: this.docLen(this.s.width), opacity: 1, cap: 'round' }
 	}
 
 	/** text frame with a little padding (document units) */
@@ -443,22 +552,24 @@ export class Tools {
 		return textCorners({ ...it, x: it.x - (it.ux + it.vx) * pad, y: it.y - (it.uy + it.vy) * pad, w: it.w + 2 * pad, h: it.h + 2 * pad })
 	}
 
-	/** resize handle (bottom-right corner of the text frame) under a client point */
+	/** resize handle (bottom-right corner of the text frame) near a client point */
 	textHandleAt(clientX, clientY, pointerType) {
 		const reach = pointerType === 'touch' ? 22 : 12
+		let best = null
 		for (const i of this.v.visibleRange(0)) {
 			for (let li = this.model.layers.length - 1; li >= 0; li--) {
 				const layer = this.model.layers[li]
-				if (!layer.visible || layer.locked) continue
+				if (!layer.visible) continue
 				for (const it of this.v.itemsOnPage(layer, i)) {
 					if (it.type !== 'text' || it.id === this.v.hiddenItemId) continue
 					const [hx, hy] = this.textFrame(it)[2]
 					const [cx, cy] = this.v.docToClient(i, hx, hy)
-					if (Math.hypot(cx - clientX, cy - clientY) <= reach) return { item: it, layer }
+					const dist = Math.hypot(cx - clientX, cy - clientY)
+					if (dist <= reach && (!best || dist < best.dist)) best = { item: it, layer, dist }
 				}
 			}
 		}
-		return null
+		return best
 	}
 
 	/** position of a document point along the text's diagonal (top-left = 0) */
@@ -504,7 +615,7 @@ export class Tools {
 		if (!this.sel) return null
 		for (const layer of this.model.layers) {
 			const it = layer.items.find((x) => x.id === this.sel)
-			if (it?.geom && layer.visible && !layer.locked) return { item: it, layer }
+			if (it?.geom && layer.visible) return { item: it, layer }
 		}
 		this.sel = null // erased, undone or hidden
 		return null
@@ -533,7 +644,7 @@ export class Tools {
 		let best = null
 		for (const h of this.shapeHandles(s.item)) {
 			const d = Math.hypot(h.c[0] - clientX, h.c[1] - clientY)
-			if (d <= reach && (!best || d < best.d)) best = { ...s, kind: h.kind, d }
+			if (d <= reach && (!best || d < best.d)) best = { ...s, kind: h.kind, c: h.c, d }
 		}
 		return best
 	}
@@ -543,7 +654,7 @@ export class Tools {
 		const r = this.docLen(pointerType === 'touch' ? 16 : 8)
 		for (let li = this.model.layers.length - 1; li >= 0; li--) {
 			const layer = this.model.layers[li]
-			if (!layer.visible || layer.locked) continue
+			if (!layer.visible) continue
 			for (let k = layer.items.length - 1; k >= 0; k--) {
 				const it = layer.items[k]
 				if (it.geom && it.page === pt.page && itemHit(it, pt.x, pt.y, pt.x, pt.y, r)) return it
@@ -552,15 +663,9 @@ export class Tools {
 		return null
 	}
 
-	/** new geometry while a handle is dragged from document point p0 to p */
-	editGeom(it, g0, kind, p0, p) {
+	/** new geometry while an end point or corner is dragged to document point p */
+	editGeom(it, g0, kind, p) {
 		const g = { ...g0 }
-		if (kind === 'move') {
-			const dx = p.x - p0.x; const dy = p.y - p0.y
-			g.a = [g0.a[0] + dx, g0.a[1] + dy]
-			g.b = [g0.b[0] + dx, g0.b[1] + dy]
-			return g
-		}
 		if (kind === 'a' || kind === 'b') {
 			// line end point; a "perfect" line keeps snapping to 15° steps
 			const fixed = kind === 'a' ? g0.b : g0.a
@@ -583,12 +688,20 @@ export class Tools {
 		return g
 	}
 
-	/** change color / width of the selected shape (toolbar), one undo step */
-	restyleSelection(patch) {
+	/**
+	 * Change color / width of the selected shape (toolbar). One undo step, or with `live` one step for
+	 * all changes until model.endGesture(), for dragging around in the color picker.
+	 */
+	restyleSelection(patch, live = false) {
 		const s = this.selectedShape()
 		if (!s) return false
 		const it = s.item
-		this.model.replaceItem(s.layer, it, shapeItem(it.shape, it.geom, { id: it.id, page: it.page, color: it.color, width: it.width, ...patch }))
+		if (Object.entries(patch).every(([k, v]) => it[k] === v)) return true
+		const next = shapeItem(it.shape, it.geom, { ...it, ...patch })
+		if (live) {
+			if (!this.model.gesture) this.model.beginGesture()
+			this.model.gestureSetItems(s.layer, s.layer.items.map((x) => (x.id === it.id ? next : x)))
+		} else this.model.replaceItem(s.layer, it, next)
 		return true
 	}
 
@@ -604,7 +717,7 @@ export class Tools {
 		const s = this.selectedShape()
 		if (!s) return
 		const d = this.v.dpr
-		const r = this.v.overlay.getBoundingClientRect()
+		const r = this.v.stageRect()
 		const hs = this.shapeHandles(s.item).map((h) => ({ ...h, x: (h.c[0] - r.left) * d, y: (h.c[1] - r.top) * d }))
 		const blue = 'rgba(0, 103, 158, 1)'
 		ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -655,34 +768,77 @@ export class Tools {
 		ctx.stroke()
 	}
 
+	/** erase from the last position to document point (x, y) */
 	eraseTo(x, y) {
 		const a = this.action
 		const r = this.docLen(this.s.eraserSize / 2)
 		for (const layer of this.model.layers) {
-			if (!layer.visible || layer.locked) continue
-			let changed = false
-			const out = []
-			for (const it of layer.items) {
-				if (it.page !== a.page) { out.push(it); continue }
-				if (it.type === 'stroke') {
-					const res = eraseStrokePartially(it, a.lx, a.ly, x, y, r)
-					if (res === null) out.push(it)
-					else { changed = true; out.push(...res) }
-				} else if (itemHit(it, a.lx, a.ly, x, y, r)) {
-					changed = true // text fields are removed as a whole
-				} else {
-					out.push(it)
+			if (!layer.visible) continue
+			let out = null // copied only when something is touched
+			let width = 0
+			let whole = false
+			layer.items.forEach((it, i) => {
+				let keep = null
+				if (it.page === a.page) {
+					if (it.type === 'stroke') {
+						keep = eraseStrokePartially(it, a.lx, a.ly, x, y, r)
+						if (keep) width = Math.max(width, it.width)
+					} else if (itemHit(it, a.lx, a.ly, x, y, r)) { keep = []; whole = true } // text fields are removed as a whole
 				}
-			}
-			if (changed) this.model.gestureSetItems(layer, out)
+				if (keep && !out) out = layer.items.slice(0, i)
+				if (!out) return
+				if (keep) out.push(...keep)
+				else out.push(it)
+			})
+			if (!out) continue
+			// cut ink reaches at most this far from the way of the eraser
+			const reach = r * 1.5 + width * 2
+			this.model.gestureSetItems(layer, out, whole ? null : {
+				page: a.page, box: [Math.min(a.lx, x) - reach, Math.min(a.ly, y) - reach, Math.max(a.lx, x) + reach, Math.max(a.ly, y) + reach],
+			})
 		}
 		a.lx = x; a.ly = y
 	}
 
+	// ---------------------------------------------------------------- live layer
+	/**
+	 * Draw only the new part of a running pen stroke, so that a long stroke costs as little as a short
+	 * one. Returns false if everything has to be redrawn: the view has changed, or it is not a plain
+	 * pen stroke (with transparent ink, overlapping pieces would show).
+	 */
+	appendLive(ctx, view) {
+		const a = this.action
+		if (a?.type !== 'draw' || a.tool !== 'pen' || a.shift || a.view !== view) return false
+		const n = a.pts.length
+		if (n <= a.drawn) return true
+		ctx.save()
+		this.v.clipToPage(ctx, a.page)
+		this.strokeLive(ctx, a, a.pts.slice(Math.max(0, a.drawn - 2)))
+		ctx.restore()
+		a.drawn = n
+		return true
+	}
+
+	strokeLive(ctx, a, pts) {
+		drawItem(ctx, { type: 'stroke', paths: [pts], ...this.strokeStyle(a.tool) }, this.v.deviceMatrix(a.page))
+	}
+
 	drawLive(ctx) {
 		const a = this.action
-		if (a?.type === 'draw' || (a?.type === 'shape' && a.far >= TAP_SLOP)) {
-			const it = a.type === 'draw' ? this.buildItem(a) : this.buildShape(a)
+		if (a?.type === 'draw') {
+			this.v.clipToPage(ctx, a.page)
+			if (a.shift) {
+				const it = this.buildItem(a)
+				if (it) drawItem(ctx, it, this.v.deviceMatrix(a.page))
+				a.view = null
+			} else {
+				// the points as they are: thinning them out on every frame made long strokes slow
+				this.strokeLive(ctx, a, a.pts.slice())
+				a.view = this.v.liveView
+				a.drawn = a.pts.length
+			}
+		} else if (a?.type === 'shape' && a.far >= TAP_SLOP) {
+			const it = this.buildShape(a)
 			if (it) {
 				this.v.clipToPage(ctx, a.page)
 				drawItem(ctx, it, this.v.deviceMatrix(a.page))
@@ -690,19 +846,6 @@ export class Tools {
 		}
 		if (this.s.tool === 'text') this.drawTextFrames(ctx)
 		if (this.s.tool === 'shape' && a?.type !== 'shape') this.drawSelection(ctx)
-		if (this.hover) {
-			const r = this.v.overlay.getBoundingClientRect()
-			const d = this.v.dpr
-			ctx.setTransform(1, 0, 0, 1, 0, 0)
-			ctx.beginPath()
-			ctx.arc((this.hover.x - r.left) * d, (this.hover.y - r.top) * d, this.s.eraserSize / 2 * d, 0, Math.PI * 2)
-			ctx.lineWidth = d
-			ctx.strokeStyle = 'rgba(0,0,0,0.8)'
-			ctx.stroke()
-			ctx.setLineDash([3 * d, 3 * d])
-			ctx.strokeStyle = 'rgba(255,255,255,0.9)'
-			ctx.stroke()
-		}
 	}
 }
 
@@ -712,7 +855,7 @@ Tools.prototype.drawTextFrames = function (ctx) {
 	for (const i of this.v.visibleRange(0)) {
 		const m = this.v.deviceMatrix(i)
 		for (const layer of this.model.layers) {
-			if (!layer.visible || layer.locked) continue
+			if (!layer.visible) continue
 			for (const it of this.v.itemsOnPage(layer, i)) {
 				if (it.type !== 'text' || it.id === this.v.hiddenItemId) continue
 				const c = this.textFrame(it).map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
@@ -803,6 +946,7 @@ function shapeItem(shape, geom, { id, page, color, width }) {
 	return { id, type: 'stroke', page, tool: 'pen', shape, geom, paths: shapePaths(shape, geom, width), color, width, opacity: 1, cap: 'round' }
 }
 
+/** middle and distance of the first two fingers */
 function pinchInfo(t) {
 	return { x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2, d: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y) }
 }

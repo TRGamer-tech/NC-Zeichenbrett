@@ -1,54 +1,47 @@
 // SPDX-FileCopyrightText: 2026 TRGamer-tech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // File access for the editor. Two implementations with the same interface:
-//   DavIO    – inside the Files app (logged-in browser session, WebDAV)
-//   DirectIO – page opened by the mobile apps through Nextcloud's Direct Editing
+//   DavIO    - inside the Files app (logged-in browser session, WebDAV)
+//   DirectIO - page opened by the mobile apps through Nextcloud's Direct Editing
 //              (no session: every request carries a token, see DirectController.php)
 //
-// save()/writeCopy() resolve to { status, ... } and never throw for HTTP errors, so the
-// editor can handle conflicts (412) and "already exists" in one place.
+// save() / writeCopy() resolve to { status, message, ... } for every answer of the server, so the
+// editor can handle conflicts (412) and "already exists" (409) in one place. They only reject when
+// there is no answer at all, or when it is unclear whether the file was written.
 
 import { emit } from '@nextcloud/event-bus'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '../l10n.js'
-import { davExists, davStat, uncachedUrl, statNode, joinUrl, davRootOf, pickFolder } from './dav.js'
+import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, uncachedUrl, statNode, joinUrl, davRootOf, pickFolder } from './dav.js'
 
 const PERM_UPDATE = 2
 
 /** Read a fetch response into a Uint8Array, reporting progress (0..1). */
-async function readBody(res, onProgress) {
-	const total = Number(res.headers.get('content-length')) || 0
+async function readBody(res, onProgress, knownSize = 0) {
+	// with a Content-Encoding the length is that of the compressed data
+	const total = (!res.headers.get('content-encoding') && Number(res.headers.get('content-length'))) || knownSize
+	const incomplete = () => new Error(t('The download was incomplete.'))
 	if (!res.body || !total) return new Uint8Array(await res.arrayBuffer())
-	const chunks = []
+	let out = new Uint8Array(total)
 	let got = 0
 	const reader = res.body.getReader()
 	for (;;) {
 		const { done, value } = await reader.read()
 		if (done) break
-		chunks.push(value)
+		if (got + value.length > out.length) { // longer than announced
+			const more = new Uint8Array(Math.max(out.length * 2, got + value.length))
+			more.set(out.subarray(0, got))
+			out = more
+		}
+		out.set(value, got)
 		got += value.length
 		onProgress?.(Math.min(1, got / total))
 	}
-	const out = new Uint8Array(got)
-	let o = 0
-	for (const c of chunks) { out.set(c, o); o += c.length }
-	return out
+	if (got < total) throw incomplete()
+	return got === out.length ? out : out.slice(0, got)
 }
 
-/** PUT with upload progress (fetch cannot report it). Resolves { status, text, etag }. */
-function putWithProgress(url, body, headers, onProgress) {
-	return new Promise((resolve, reject) => {
-		const xhr = new XMLHttpRequest()
-		xhr.open('PUT', url)
-		for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
-		xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
-		xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText, etag: xhr.getResponseHeader('etag') || xhr.getResponseHeader('oc-etag') })
-		xhr.onerror = () => reject(new Error(xhr.status ? 'HTTP ' + xhr.status : 'Network error'))
-		xhr.send(body)
-	})
-}
-
-const davHeaders = () => ({ requesttoken: window.OC?.requestToken || document.head.dataset.requesttoken || '' })
+const httpError = (status) => Object.assign(new Error('HTTP ' + status), { status })
 
 export class DavIO {
 	constructor(node) {
@@ -59,34 +52,52 @@ export class DavIO {
 		this.mime = node.mime
 		this.etag = null
 		this.canWrite = typeof node.permissions !== 'number' || (node.permissions & PERM_UPDATE) !== 0
+		this.canCreate = true // another folder can be chosen
 		this.canPickFolder = true
 		this.folder = this.url.slice(0, this.url.lastIndexOf('/') + 1)
 	}
 
-	async load(onProgress) {
+	async load(onProgress, signal) {
 		const res = await fetch(uncachedUrl(this.url), {
 			cache: 'no-store',
 			credentials: 'same-origin',
 			headers: { requesttoken: window.OC?.requestToken || document.head.dataset.requesttoken || '' },
+			signal,
 		})
-		if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { where: decodeURIComponent(new URL(this.url, location.href).pathname) })
-		this.etag = res.headers.get('etag')
-		return readBody(res, onProgress)
+		if (!res.ok) throw httpError(res.status)
+		this.etag = cleanEtag(res.headers.get('oc-etag') || res.headers.get('etag'))
+		let size = 0
+		if (!this.etag || !res.headers.get('content-length')) {
+			// a proxy has removed them: ask with a request that nothing on the way changes
+			const stat = await davStat(this.url).catch(() => null)
+			this.etag ??= stat?.etag || null
+			size = stat?.size || 0
+		}
+		return readBody(res, onProgress, size)
 	}
 
-	async save(bytes, mime, force = false, onProgress) {
-		const headers = { 'Content-Type': mime, ...davHeaders() }
-		if (this.etag && !force) headers['If-Match'] = this.etag
-		const res = await putWithProgress(this.url, bytes, headers, onProgress)
+	/** Has the file really been written? Some proxies answer with a login page and status 200. */
+	async written(res, url, blob) {
+		if (res.etag) return res.etag
+		const stat = await davStat(url)
+		if (!stat || stat.size !== blob.size) throw new Error(t('The server did not confirm that the file was saved.'))
+		return stat.etag
+	}
+
+	/** can be called before save(), while the file is still being built */
+	prepareSave(signal) { return prepareUpload(this.url, signal) }
+
+	async save(blob, mime, { force = false, prepared, onProgress, signal } = {}) {
+		const res = await safeUpload(this.url, blob, mime, { etag: force ? null : this.etag, folder: prepared, onProgress, signal })
 		if (res.status < 300) {
-			this.etag = res.etag || null
+			this.etag = await this.written(res, this.url, blob)
 			this.notify('files:node:updated', this.url)
 		}
-		return { status: res.status }
+		return { status: res.status, message: res.message }
 	}
 
 	folderLabel() {
-		return decodeURIComponent(this.folder.slice(davRootOf(this.url).length)) || '/'
+		return '/' + decodeURIComponent(this.folder.slice(davRootOf(this.url).length))
 	}
 
 	async pickFolder() {
@@ -100,17 +111,16 @@ export class DavIO {
 	}
 
 	isSelf(name) {
-		return joinUrl(this.folder, name) === this.url
+		return decodeURIComponent(joinUrl(this.folder, name)) === decodeURIComponent(this.url)
 	}
 
-	async writeCopy(name, bytes, mime, overwrite, onProgress) {
+	async writeCopy(name, blob, mime, { overwrite = false, onProgress, signal } = {}) {
 		const url = joinUrl(this.folder, name)
-		if (!overwrite && await davExists(url)) return { status: 409 }
-		const res = await putWithProgress(url, bytes, { 'Content-Type': mime, ...davHeaders() }, onProgress)
-		if (res.status >= 300) return { status: res.status }
+		const res = await safeUpload(url, blob, mime, { create: !overwrite, onProgress, signal })
+		if (res.status >= 300) return { status: res.status === 412 ? 409 : res.status, message: res.message }
+		const copy = new DavIO({ source: url, basename: name, mime })
+		copy.etag = await this.written(res, url, blob)
 		this.notify('files:node:created', url)
-		const copy = new DavIO({ source: url, basename: name, mime, permissions: 31 })
-		copy.etag = (await davStat(url))?.etag || null
 		return { status: res.status, io: copy }
 	}
 
@@ -119,11 +129,9 @@ export class DavIO {
 			const node = await statNode(url)
 			if (node) emit(event, node)
 		} catch (e) {
-			console.debug('[zeichenbrett] Files-Liste nicht aktualisiert', e)
+			console.debug('[zeichenbrett] file list not refreshed', e)
 		}
 	}
-
-	closed() {}
 }
 
 export class DirectIO {
@@ -140,53 +148,63 @@ export class DirectIO {
 		this.base = generateUrl('/apps/zeichenbrett/direct/')
 	}
 
-	request(path, init = {}) {
-		return fetch(this.base + path, {
+	async load(onProgress, signal) {
+		const res = await fetch(this.base + 'file', {
 			cache: 'no-store',
 			credentials: 'omit',
-			...init,
-			headers: { 'X-Zeichenbrett-Token': this.token, ...(init.headers || {}) },
+			headers: { 'X-Zeichenbrett-Token': this.token },
+			signal,
 		})
-	}
-
-	async load(onProgress) {
-		const res = await this.request('file')
-		if (!res.ok) throw new Error('HTTP ' + res.status)
-		this.etag = res.headers.get('etag')
+		if (!res.ok) throw httpError(res.status)
+		this.etag = cleanEtag(res.headers.get('etag'))
 		return readBody(res, onProgress)
 	}
 
-	async save(bytes, mime, force = false, onProgress) {
-		const headers = { 'Content-Type': mime, 'X-Zeichenbrett-Token': this.token }
-		if (this.etag && !force) headers['If-Match'] = this.etag
-		const res = await putWithProgress(this.base + 'file' + (force ? '?force=1' : ''), bytes, headers, onProgress)
-		if (res.status < 300) this.etag = '"' + JSON.parse(res.text).etag + '"'
+	/** Upload; the server checks the length before it touches the file. Resolves with its JSON answer. */
+	async put(path, blob, headers, { onProgress, signal }) {
+		const res = await request('PUT', this.base + path, {
+			body: blob,
+			headers: { 'X-Zeichenbrett-Token': this.token, 'X-Zeichenbrett-Length': String(blob.size), ...headers },
+			onProgress,
+			signal,
+		})
+		if (res.status >= 300) return { status: res.status }
+		try {
+			const data = JSON.parse(res.text)
+			if (data.etag) return { status: res.status, data }
+		} catch (e) { /* not our answer */ }
+		throw new Error(t('The server did not confirm that the file was saved.'))
+	}
+
+	async save(blob, mime, { force = false, onProgress, signal } = {}) {
+		const headers = { 'Content-Type': mime, ...(this.etag && !force ? { 'If-Match': this.etag } : {}) }
+		const res = await this.put('file' + (force ? '?force=1' : ''), blob, headers, { onProgress, signal })
+		if (res.data) this.etag = cleanEtag(res.data.etag)
 		return { status: res.status }
 	}
 
 	folderLabel() { return '' }
 
 	async exists(name) {
-		const res = await this.request('exists?name=' + encodeURIComponent(name))
-		if (!res.ok) throw new Error('HTTP ' + res.status)
-		return (await res.json()).exists
+		const res = await request('GET', this.base + 'exists?name=' + encodeURIComponent(name), { headers: { 'X-Zeichenbrett-Token': this.token } })
+		if (res.status >= 300) throw httpError(res.status)
+		return !!JSON.parse(res.text).exists
 	}
 
 	isSelf(name) {
 		return name === this.name
 	}
 
-	async writeCopy(name, bytes, mime, overwrite, onProgress) {
-		const q = 'copy?name=' + encodeURIComponent(name) + (overwrite ? '&overwrite=1' : '')
-		const res = await putWithProgress(this.base + q, bytes, { 'Content-Type': mime, 'X-Zeichenbrett-Token': this.token }, onProgress)
-		if (res.status >= 300) return { status: res.status }
-		const data = JSON.parse(res.text)
+	async writeCopy(name, blob, mime, { overwrite = false, onProgress, signal } = {}) {
+		const path = 'copy?name=' + encodeURIComponent(name) + (overwrite ? '&overwrite=1' : '')
+		const { status, data } = await this.put(path, blob, { 'Content-Type': mime }, { onProgress, signal })
+		if (!data) return { status }
 		const copy = new DirectIO({ token: data.token, name: data.name, mime: data.mime, canWrite: true, canCreate: this.canCreate })
-		copy.etag = '"' + data.etag + '"'
-		return { status: res.status, io: copy }
+		copy.etag = cleanEtag(data.etag)
+		return { status, io: copy }
 	}
 
-	/** Tell the mobile app that the editor is ready / closed (Android: DirectEditingMobileInterface) */
+	/** Tell the mobile app that the page can be shown (Android: DirectEditingMobileInterface) */
 	loaded() {
 		try { window.DirectEditingMobileInterface?.loaded?.() } catch (e) { /* not in the app */ }
 		try { window.webkit?.messageHandlers?.DirectEditingMobileInterface?.postMessage('loaded') } catch (e) { /* not iOS */ }
@@ -194,17 +212,13 @@ export class DirectIO {
 
 	closed() {
 		let handled = false
-		const done = () => {
-			if (handled) return
-			// opened in a normal browser: there is no app to return to
-			const box = document.createElement('div')
-			box.style.cssText = 'padding:24px;font:16px system-ui,sans-serif'
-			box.textContent = t('You can close this window now.')
-			document.body.append(box)
-		}
 		try { if (window.DirectEditingMobileInterface?.close) { window.DirectEditingMobileInterface.close(); handled = true } } catch (e) { /* ignore */ }
 		try { if (window.webkit?.messageHandlers?.DirectEditingMobileInterface) { window.webkit.messageHandlers.DirectEditingMobileInterface.postMessage('close'); handled = true } } catch (e) { /* ignore */ }
-		done()
-		return handled
+		if (handled) return
+		// opened in a normal browser: there is no app to return to
+		const box = document.createElement('div')
+		box.style.cssText = 'padding:24px;font:16px system-ui,sans-serif'
+		box.textContent = t('You can close this window now.')
+		document.body.append(box)
 	}
 }

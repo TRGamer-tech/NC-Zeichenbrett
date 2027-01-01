@@ -3,10 +3,13 @@
 // Tiny WebDAV helpers + a folder picker that works on every Nextcloud version
 // (no dependency on the Vue based @nextcloud/dialogs picker).
 
-import axios from '@nextcloud/axios'
+import { generateUrl } from '@nextcloud/router'
 import { getClient, resultToNode, getDefaultPropfind } from '@nextcloud/files/dav'
-import { modal } from './index.js'
+import { modal } from './dialog.js'
 import { t } from '../l10n.js'
+
+/** aborted by the user: not an error to report */
+export const ABORTED = 'zeichenbrett-aborted'
 
 export function davRootOf(url) {
 	const m = /^(.*\/remote\.php\/dav\/files\/[^/]+\/)/.exec(url)
@@ -17,7 +20,67 @@ export function joinUrl(folderUrl, name) {
 	return folderUrl.replace(/\/?$/, '/') + encodeURIComponent(name)
 }
 
-const requesttoken = () => window.OC?.requestToken || document.head.dataset.requesttoken || ''
+const requestToken = () => window.OC?.requestToken || document.head.dataset.requesttoken || ''
+
+/** Fetch a fresh request token, e.g. after the user had to log in again in another tab */
+async function renewRequestToken() {
+	try {
+		const res = await fetch(generateUrl('/csrftoken'), { cache: 'no-store', credentials: 'same-origin' })
+		const token = res.ok && (await res.json()).token
+		if (!token) return false
+		if (window.OC) window.OC.requestToken = token
+		document.head.dataset.requesttoken = token
+		return true
+	} catch (e) {
+		return false
+	}
+}
+
+/**
+ * HTTP request with upload progress (fetch cannot report it). Resolves
+ * { status, text, etag, header(name) } for every answer, rejects only without one.
+ */
+export function request(method, url, { body, headers = {}, onProgress, signal } = {}) {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) { reject(new Error(ABORTED)); return }
+		const xhr = new XMLHttpRequest()
+		const abort = () => xhr.abort()
+		const done = (fn, arg) => { signal?.removeEventListener('abort', abort); fn(arg) }
+		xhr.open(method, url)
+		for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
+		if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
+		xhr.onload = () => done(resolve, {
+			status: xhr.status,
+			text: xhr.responseText,
+			etag: cleanEtag(xhr.getResponseHeader('oc-etag') || xhr.getResponseHeader('etag')),
+			header: (name) => xhr.getResponseHeader(name),
+		})
+		xhr.onerror = () => done(reject, new Error(t('No connection to the server.')))
+		xhr.onabort = () => done(reject, new Error(ABORTED))
+		signal?.addEventListener('abort', abort)
+		xhr.send(body ?? null)
+	})
+}
+
+/** Request with the login session; renews the request token once when the server refuses it */
+export async function davRequest(method, url, options = {}) {
+	const send = () => request(method, url, { ...options, headers: { ...options.headers, requesttoken: requestToken() } })
+	const res = await send()
+	if (res.status !== 401 || !await renewRequestToken()) return res
+	return send()
+}
+
+/** Proxies change etags: W/"abc" and "abc-gzip" mean the same version as "abc" */
+export function cleanEtag(etag) {
+	const m = /^\s*(?:W\/)?"?(.*?)(?:-gzip|;gzip|-br)?"?\s*$/.exec(etag || '')
+	return m && m[1] ? `"${m[1]}"` : null
+}
+
+/** The reason Nextcloud gives for an error, in the user's language */
+export function serverMessage(text) {
+	const m = /<s:message>([^<]+)<\/s:message>/.exec(text || '')
+	return m ? m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&') : ''
+}
 
 /**
  * Existence / etag lookup with PROPFIND. Deliberately not HEAD or GET: Nextcloud sends no
@@ -26,17 +89,15 @@ const requesttoken = () => window.OC?.requestToken || document.head.dataset.requ
  * never cached. Returns null if the file does not exist.
  */
 export async function davStat(url) {
-	const res = await fetch(url, {
-		method: 'PROPFIND',
-		cache: 'no-store',
-		credentials: 'same-origin',
-		headers: { Depth: '0', 'Content-Type': 'application/xml', requesttoken: requesttoken() },
-		body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>',
+	const res = await davRequest('PROPFIND', url, {
+		headers: { Depth: '0', 'Content-Type': 'application/xml' },
+		body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getcontentlength/></d:prop></d:propfind>',
 	})
 	if (res.status === 404) return null
-	if (!res.ok) throw new Error('HTTP ' + res.status)
-	const doc = new DOMParser().parseFromString(await res.text(), 'application/xml')
-	return { etag: doc.getElementsByTagNameNS('DAV:', 'getetag')[0]?.textContent || null }
+	if (res.status !== 207) throw Object.assign(new Error(serverMessage(res.text) || 'HTTP ' + res.status), { status: res.status })
+	const doc = new DOMParser().parseFromString(res.text, 'application/xml')
+	const prop = (name) => doc.getElementsByTagNameNS('DAV:', name)[0]?.textContent || null
+	return { etag: cleanEtag(prop('getetag')), size: Number(prop('getcontentlength')) || 0 }
 }
 
 export async function davExists(url) {
@@ -48,6 +109,95 @@ export function uncachedUrl(url) {
 	return url + (url.includes('?') ? '&' : '?') + 'zb=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
 }
 
+const CHUNK = 10 * 1024 * 1024 // object storages want at least 5 MB per part
+const PLAIN_MAX = 50 * 1024 * 1024 // larger uploads in one piece often hit a proxy's limit
+
+/**
+ * Create the temporary folder for a chunked upload to `url`. Resolves with its URL, null if the
+ * server cannot do that, or the answer (507) if there is no space left.
+ */
+async function uploadFolder(url, signal) {
+	const m = /^(.*\/remote\.php\/dav)\/files\/([^/]+)\//.exec(url)
+	if (!m) return null
+	const dir = `${m[1]}/uploads/${m[2]}/zeichenbrett-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+	const made = await davRequest('MKCOL', dir, { headers: { Destination: new URL(url, location.href).href }, signal })
+	return made.status === 201 ? dir : made.status === 507 ? result(made) : null
+}
+
+/** Do that while the file is still being prepared, for the `folder` option of safeUpload() */
+export const prepareUpload = (url, signal) => {
+	const folder = uploadFolder(url, signal)
+	folder.catch(() => { /* reported by safeUpload() */ })
+	return folder
+}
+
+/**
+ * Upload a file so that nothing can happen to an existing one before everything has arrived.
+ *
+ * A plain PUT onto an existing file is not safe: Nextcloud empties the file and then copies the
+ * incoming data into it, so when the connection breaks off, only the first part is left. With the
+ * chunked upload the data goes to a temporary folder first, and the final MOVE replaces the file in
+ * one step. New files can be sent directly, Nextcloud receives those into a temporary file itself.
+ *
+ * @param {string} url
+ * @param {Blob} blob
+ * @param {string} mime
+ * @param {{ create?: boolean, etag?: string|null, folder?: Promise, onProgress?: Function, signal?: AbortSignal }} o
+ *   create = the file must not exist yet; etag = only if the file still has this version;
+ *   folder = result of prepareUpload()
+ * @return {Promise<{ status: number, etag: string|null, message: string }>}
+ *   412 = the file exists already (create) or was changed (etag)
+ */
+export async function safeUpload(url, blob, mime, { create = false, etag = null, folder, onProgress, signal } = {}) {
+	const plain = async () => result(await davRequest('PUT', url, {
+		body: blob,
+		headers: { 'Content-Type': mime, ...(create ? { 'If-None-Match': '*' } : etag ? { 'If-Match': etag } : {}) },
+		onProgress,
+		signal,
+	}))
+	if (create && blob.size <= PLAIN_MAX) return plain()
+
+	const dir = await (folder || uploadFolder(url, signal))
+	if (!dir) return plain() // no chunked upload here (unusual server setup)
+	if (dir.status) return dir
+	const target = new URL(url, location.href).href
+	const headers = { Destination: target, 'OC-Total-Length': String(blob.size) }
+	let finished = false
+	try {
+		const count = Math.max(1, Math.ceil(blob.size / CHUNK))
+		for (let i = 0; i < count; i++) {
+			const part = blob.slice(i * CHUNK, (i + 1) * CHUNK, 'application/octet-stream')
+			const res = await davRequest('PUT', `${dir}/${String(i + 1).padStart(5, '0')}`, {
+				body: part,
+				headers: { ...headers, 'Content-Type': 'application/octet-stream' },
+				onProgress: (f) => onProgress?.((i * CHUNK + f * part.size) / blob.size),
+				signal,
+			})
+			if (res.status >= 300) return result(res)
+		}
+		if (signal?.aborted) throw new Error(ABORTED)
+		// from here on it cannot be cancelled: the server is putting the file in place
+		finished = true
+		const res = await davRequest('MOVE', dir + '/.file', {
+			headers: { ...headers, ...(create ? { Overwrite: 'F' } : etag ? { If: `<${target}> ([${etag}])` } : {}) },
+		})
+		if ([502, 504, 524].includes(res.status)) {
+			// a proxy did not want to wait for a large file, the server is still working on it
+			for (let i = 0; i < 12; i++) {
+				await new Promise((resolve) => setTimeout(resolve, 5000))
+				const now = await davStat(url).catch(() => null)
+				if (now && now.size === blob.size && now.etag !== etag) return { status: 204, etag: now.etag, message: '' }
+			}
+		}
+		finished = res.status < 300 || res.status >= 500
+		return result(res)
+	} finally {
+		if (!finished) davRequest('DELETE', dir).catch(() => {}) // tidy up, nobody waits for it
+	}
+}
+
+const result = (res) => ({ status: res.status, etag: res.etag, message: serverMessage(res.text) })
+
 /** Build a Files-app Node for a DAV URL (used to refresh the file list). */
 export async function statNode(url) {
 	const path = decodeURIComponent(new URL(url, location.href).pathname.split('/remote.php/dav')[1] || '')
@@ -58,16 +208,19 @@ export async function statNode(url) {
 }
 
 async function listFolders(url) {
-	const body = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:displayname/></d:prop></d:propfind>'
-	const res = await axios.request({ method: 'PROPFIND', url, data: body, headers: { Depth: '1', 'Content-Type': 'application/xml' } })
-	const doc = new DOMParser().parseFromString(res.data, 'application/xml')
+	const res = await davRequest('PROPFIND', url, {
+		body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+		headers: { Depth: '1', 'Content-Type': 'application/xml' },
+	})
+	if (res.status !== 207) throw new Error('HTTP ' + res.status)
+	const doc = new DOMParser().parseFromString(res.text, 'application/xml')
 	const out = []
 	const self = new URL(url, location.href).pathname.replace(/\/?$/, '/')
 	for (const r of doc.getElementsByTagNameNS('DAV:', 'response')) {
 		const href = r.getElementsByTagNameNS('DAV:', 'href')[0]?.textContent || ''
 		const isDir = r.getElementsByTagNameNS('DAV:', 'collection').length > 0
-		const path = href.replace(/\/?$/, '/')
-		if (!isDir || path === self) continue
+		const path = new URL(href, location.href).pathname.replace(/\/?$/, '/')
+		if (!isDir || decodeURIComponent(path) === decodeURIComponent(self)) continue
 		const name = decodeURIComponent(path.slice(0, -1).split('/').pop())
 		if (name.startsWith('.')) continue
 		out.push({ name, url: new URL(path, location.href).href })
@@ -78,34 +231,35 @@ async function listFolders(url) {
 /** Resolves with the chosen folder URL (ending with "/") or null */
 export async function pickFolder(rootUrl, startUrl) {
 	let cur = startUrl
-	const pathEl = document.createElement('div')
-	pathEl.className = 'zb-pickpath'
-	const list = document.createElement('ul')
-	list.className = 'zb-picklist'
-	const render = async () => {
-		pathEl.textContent = '/' + decodeURIComponent(cur.slice(rootUrl.length))
-		list.innerHTML = ''
-		list.append(hint(t('Loading …')))
-		let folders = []
-		try { folders = await listFolders(cur) } catch (e) { list.innerHTML = ''; list.append(hint(t('Could not load the folder'))); return }
-		list.innerHTML = ''
-		if (cur.length > rootUrl.length) {
-			const up = cur.slice(0, cur.slice(0, -1).lastIndexOf('/') + 1)
-			list.append(item('⬑ ' + t('Parent folder'), up))
-		}
-		for (const f of folders) list.append(item('📁 ' + f.name, f.url))
-		if (!folders.length) list.append(hint(t('No subfolders')))
-	}
-	const hint = (text) => Object.assign(document.createElement('li'), { className: 'zb-hint', textContent: text })
+	let run = 0
+	const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text })
+	const pathEl = el('div', 'zb-pickpath')
+	const list = el('ul', 'zb-picklist')
+	const hint = (text) => el('li', 'zb-hint', text)
 	const item = (label, url) => {
-		const li = document.createElement('li')
-		const b = document.createElement('button')
+		const li = el('li', '')
+		const b = el('button', 'zb-pickitem', label)
 		b.type = 'button'
-		b.className = 'zb-pickitem'
-		b.textContent = label
-		b.onclick = () => { cur = url; render() }
+		b.onclick = () => { cur = url; render(true) }
 		li.append(b)
 		return li
+	}
+	const render = async (focus) => {
+		const mine = ++run // clicking faster than the server answers: only the last folder counts
+		pathEl.textContent = '/' + decodeURIComponent(cur.slice(rootUrl.length))
+		list.replaceChildren(hint(t('Loading …')))
+		const rows = []
+		if (cur.length > rootUrl.length) rows.push(item('⬑ ' + t('Parent folder'), cur.slice(0, cur.slice(0, -1).lastIndexOf('/') + 1)))
+		try {
+			const folders = await listFolders(cur)
+			rows.push(...folders.map((f) => item('📁 ' + f.name, f.url)))
+			if (!folders.length) rows.push(hint(t('No subfolders')))
+		} catch (e) {
+			rows.push(hint(t('Could not load the folder')))
+		}
+		if (mine !== run) return
+		list.replaceChildren(...rows)
+		if (focus) list.querySelector('button')?.focus()
 	}
 	render()
 	const r = await modal(t('Choose folder'), [pathEl, list], [

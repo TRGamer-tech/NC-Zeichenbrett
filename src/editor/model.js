@@ -4,91 +4,111 @@
 //
 // Item types (all coordinates are in "document units": PDF user space for PDFs,
 // image pixels for images):
-//   stroke: { id, type:'stroke', page, tool, paths:[Float64Array-like number[] (x0,y0,x1,y1,...)],
-//             color, width, opacity, blend }
+//   stroke: { id, type:'stroke', page, tool, paths:[number[] (x0,y0,x1,y1,...)],
+//             color, width, opacity, blend, cap }  shapes also have { shape, geom }
 //   text:   { id, type:'text', page, x, y, ux, uy, vx, vy, size, color, opacity, text, w, h }
 //           (x,y) = top-left corner, (ux,uy) = unit "right" vector, (vx,vy) = unit "down" vector
+//
+// Items and item arrays are never changed in place: every edit makes a new array. Snapshots for
+// undo therefore only keep references, and render caches can use the array identity as key.
 
 let idCounter = 0
 export const uid = (p = 'i') => p + Date.now().toString(36) + (idCounter++).toString(36)
 
-export function newLayer(name) {
+// shown as the layer name in other PDF programs
+export function newLayer(name = 'Zeichenbrett') {
 	return { id: uid('l'), name, visible: true, locked: false, opacity: 1, items: [] }
 }
 
+const MAX_UNDO = 200
+
 export class Model {
 	constructor() {
-		this.layers = [newLayer('Ebene 1')]
+		this.layers = [newLayer()]
 		this.activeId = this.layers[0].id
-		this.extra = null // image state (rotation, crop, adjustments) – JSON-serialisable
+		this.extra = null // state of the image a drawing belongs to, JSON-serialisable
 		this.undoStack = []
 		this.redoStack = []
-		this.dirty = false
 		this.listeners = new Set()
+		// Every state of the document has its own number. Saving remembers the number of the state
+		// that was written, so later changes (also ones made while the file is being uploaded) stay
+		// "unsaved", and undoing back to the saved state counts as saved again.
+		this.rev = 0
+		this.savedRev = 0
+		this.lastRev = 0
+		this.gesture = null // 'started' | 'changed' while a multi-step edit is running
+		// Edits whose visible effect is smaller than the items they change (erasing a part of a long line):
+		// { from, to, page, box }, collected until the viewer has shown them
+		this.areas = []
 	}
 
 	onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
 	emit(kind = 'items') { for (const fn of this.listeners) fn(kind) }
 
-	get active() { return this.layers.find((l) => l.id === this.activeId) || this.layers[0] }
+	get active() { return this.layers.find((l) => l.id === this.activeId) || this.layers[this.layers.length - 1] }
+
+	get dirty() { return this.rev !== this.savedRev }
+
+	/** the state with this number has been written to the file */
+	markSaved(rev = this.rev) {
+		this.savedRev = rev
+		this.emit('saved')
+	}
 
 	snapshot() {
-		return {
-			layers: this.layers.map((l) => ({ ...l, items: l.items.slice() })),
-			activeId: this.activeId,
-			extra: this.extra ? JSON.parse(JSON.stringify(this.extra)) : null,
-		}
+		return { layers: this.layers.map((l) => ({ ...l })), activeId: this.activeId, rev: this.rev }
 	}
 
 	restore(s) {
-		this.layers = s.layers.map((l) => ({ ...l, items: l.items.slice() }))
+		this.layers = s.layers.map((l) => ({ ...l }))
 		this.activeId = s.activeId
-		this.extra = s.extra ? JSON.parse(JSON.stringify(s.extra)) : null
+		this.rev = s.rev
 	}
+
+	touch() { this.rev = ++this.lastRev }
 
 	/** Call before every undoable mutation. */
 	checkpoint() {
+		this.gesture = null
 		this.undoStack.push(this.snapshot())
-		if (this.undoStack.length > 200) this.undoStack.shift()
+		if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
 		this.redoStack.length = 0
-		this.dirty = true
+		this.touch()
 	}
 
 	undo() {
+		this.gesture = null
 		if (!this.undoStack.length) return false
 		this.redoStack.push(this.snapshot())
 		this.restore(this.undoStack.pop())
-		this.dirty = true
 		this.emit('all')
 		return true
 	}
 
 	redo() {
+		this.gesture = null
 		if (!this.redoStack.length) return false
 		this.undoStack.push(this.snapshot())
 		this.restore(this.redoStack.pop())
-		this.dirty = true
 		this.emit('all')
 		return true
 	}
 
-	layerById(id) { return this.layers.find((l) => l.id === id) }
-
 	addItem(item, layer = this.active) {
 		this.checkpoint()
-		layer.items = [...layer.items, item] // new array: render caches are keyed by array identity
+		layer.items = [...layer.items, item]
 		this.emit('items')
 	}
 
 	replaceItem(layer, oldItem, newItem) {
 		this.checkpoint()
-		layer.items = layer.items.map((it) => (it === oldItem || it.id === oldItem.id ? newItem : it))
+		layer.items = layer.items.map((it) => (it.id === oldItem.id ? newItem : it))
 		this.emit('items')
 	}
 
 	removeItem(layer, item) {
 		this.checkpoint()
-		layer.items = layer.items.filter((it) => it !== item && it.id !== item.id)
+		layer.items = layer.items.filter((it) => it.id !== item.id)
 		this.emit('items')
 	}
 
@@ -97,102 +117,39 @@ export class Model {
 		return this.layers.find((l) => l.items.some((it) => it.id === id))
 	}
 
-	/** Multi-step edits (eraser drag) that should become ONE undo step. */
+	/**
+	 * Multi-step edits (eraser drag, moving a shape) that become ONE undo step. The step is only
+	 * created with the first real change, so a gesture that changes nothing leaves no trace.
+	 */
 	beginGesture() {
-		this.checkpoint()
-		this._gestureChanged = false
+		this.gesture = 'started'
 	}
 
-	gestureSetItems(layer, items) {
+	/** @param {{ page: number, box: number[] }} [area]  the only place where something looks different now */
+	gestureSetItems(layer, items, area) {
+		if (this.gesture !== 'changed') {
+			this.redoBefore = this.redoStack.slice()
+			this.checkpoint()
+			this.gesture = 'changed'
+		} else this.touch()
+		if (this.areas.length > 200) this.areas = []
+		if (area) this.areas.push({ from: layer.items, to: items, ...area })
 		layer.items = items
-		this._gestureChanged = true
 		this.emit('items')
 	}
 
 	endGesture() {
-		if (!this._gestureChanged) {
-			// nothing happened: drop the checkpoint again
-			this.undoStack.pop()
-		}
-		this._gestureChanged = false
+		this.gesture = null
 	}
 
-	/** Replace the item lists of several layers in one undo step. */
-	replaceItems(map /* Map<layer, items[]> */) {
-		this.checkpoint()
-		for (const [layer, items] of map) layer.items = items
-		this.emit('items')
-	}
-
-	addLayer(name) {
-		this.checkpoint()
-		const l = newLayer(name || this.nextLayerName())
-		const idx = this.layers.indexOf(this.active)
-		this.layers.splice(idx + 1, 0, l)
-		this.activeId = l.id
-		this.emit('layers')
-		return l
-	}
-
-	duplicateLayer(layer) {
-		this.checkpoint()
-		const l = { ...newLayer(layer.name + ' (Kopie)'), opacity: layer.opacity, items: layer.items.map((it) => ({ ...it, id: uid() })) }
-		this.layers.splice(this.layers.indexOf(layer) + 1, 0, l)
-		this.activeId = l.id
-		this.emit('layers')
-	}
-
-	removeLayer(layer) {
-		this.checkpoint()
-		const idx = this.layers.indexOf(layer)
-		this.layers.splice(idx, 1)
-		if (!this.layers.length) this.layers.push(newLayer('Ebene 1'))
-		if (this.activeId === layer.id) this.activeId = this.layers[Math.max(0, idx - 1)].id
-		this.emit('layers')
-	}
-
-	moveLayer(layer, dir) {
-		const idx = this.layers.indexOf(layer)
-		const to = idx + dir
-		if (to < 0 || to >= this.layers.length) return
-		this.checkpoint()
-		this.layers.splice(idx, 1)
-		this.layers.splice(to, 0, layer)
-		this.emit('layers')
-	}
-
-	mergeDown(layer) {
-		const idx = this.layers.indexOf(layer)
-		if (idx <= 0) return
-		this.checkpoint()
-		const below = this.layers[idx - 1]
-		// bake the upper layer's opacity into its items so the result looks the same
-		const f = layer.opacity / (below.opacity || 1)
-		below.items = below.items.concat(layer.items.map((it) => ({ ...it, opacity: Math.min(1, (it.opacity ?? 1) * f) })))
-		this.layers.splice(idx, 1)
-		this.activeId = below.id
-		this.emit('layers')
-	}
-
-	/** Changes that should be undoable but are not item changes (rename, opacity, lock). */
-	updateLayer(layer, props, undoable = true) {
-		if (undoable) this.checkpoint()
-		else this.dirty = true
-		Object.assign(layer, props)
-		this.emit('layers')
-	}
-
-	clearLayer(layer) {
-		this.checkpoint()
-		layer.items = []
-		this.emit('items')
-	}
-
-	nextLayerName() {
-		let n = this.layers.length + 1
-		const names = new Set(this.layers.map((l) => l.name))
-		while (names.has('Ebene ' + n)) n++
-		return 'Ebene ' + n
+	/** take back everything the running gesture has changed */
+	abortGesture() {
+		const changed = this.gesture === 'changed'
+		this.gesture = null
+		if (!changed) return
+		this.restore(this.undoStack.pop())
+		this.redoStack = this.redoBefore
+		this.emit('all')
 	}
 
 	isEmpty() { return this.layers.every((l) => l.items.length === 0) }
@@ -209,25 +166,33 @@ export class Model {
 		}
 	}
 
+	/** Load a stored drawing. The data comes from a file, so nothing in it is trusted. */
 	load(json) {
 		if (!json || !Array.isArray(json.layers) || !json.layers.length) return
-		this.layers = json.layers.map((l) => ({
-			id: l.id || uid('l'),
-			name: String(l.name ?? 'Ebene'),
+		this.layers = json.layers.filter((l) => l && typeof l === 'object').map((l) => ({
+			id: typeof l.id === 'string' && l.id ? l.id : uid('l'),
+			name: String(l.name ?? 'Zeichenbrett'),
 			visible: l.visible !== false,
-			locked: !!l.locked,
-			opacity: typeof l.opacity === 'number' ? l.opacity : 1,
-			items: (l.items || []).map(deserializeItem).filter(Boolean),
+			locked: false, // version 1.0 could lock layers, there is no way to unlock them any more
+			opacity: finite(l.opacity) ? Math.min(1, Math.max(0, l.opacity)) : 1,
+			items: (Array.isArray(l.items) ? l.items : []).map(deserializeItem).filter(Boolean),
 		}))
-		this.activeId = this.layers.find((l) => l.id === json.activeId)?.id || this.layers[this.layers.length - 1].id
-		this.extra = json.extra || null
+		// New strokes go on top of everything. Files of version 1.0 can have a hidden or transparent
+		// top layer, a stroke would vanish or turn pale in there.
+		const top = this.layers[this.layers.length - 1]
+		if (!top || !top.visible || top.opacity < 1) this.layers.push(newLayer())
+		this.activeId = this.layers[this.layers.length - 1].id
+		this.extra = json.extra && typeof json.extra === 'object' ? json.extra : null
 		this.undoStack = []
 		this.redoStack = []
-		this.dirty = false
+		this.gesture = null
+		this.touch()
+		this.savedRev = this.rev
 	}
 }
 
 const round = (v) => Math.round(v * 100) / 100
+const finite = Number.isFinite
 
 function serializeItem(it) {
 	if (it.type === 'stroke') {
@@ -236,11 +201,27 @@ function serializeItem(it) {
 	return { ...it }
 }
 
+const HEX = /^#[0-9a-f]{6}$/i
+const point = (p) => Array.isArray(p) && p.length === 2 && p.every(finite)
+
 function deserializeItem(it) {
-	if (!it || typeof it.page !== 'number') return null
-	if (it.type === 'stroke' && Array.isArray(it.paths)) {
-		return { ...it, id: it.id || uid(), paths: it.paths.filter((p) => Array.isArray(p) && p.length >= 2) }
+	if (!it || !Number.isInteger(it.page) || it.page < 0) return null
+	const out = {
+		...it,
+		id: typeof it.id === 'string' && it.id ? it.id : uid(),
+		color: HEX.test(it.color) ? it.color : '#000000',
+		opacity: finite(it.opacity) ? Math.min(1, Math.max(0, it.opacity)) : 1,
 	}
-	if (it.type === 'text' && typeof it.text === 'string') return { ...it, id: it.id || uid() }
+	if (it.type === 'stroke' && Array.isArray(it.paths) && finite(it.width) && it.width > 0) {
+		out.paths = it.paths.filter((p) => Array.isArray(p) && p.length >= 2 && p.length % 2 === 0 && p.every(finite))
+		if (!out.paths.length) return null
+		const g = it.geom
+		if (g && !(typeof it.shape === 'string' && point(g.a) && point(g.b) && g.axes && ['ux', 'uy', 'vx', 'vy'].every((k) => finite(g.axes[k])))) {
+			delete out.geom // without valid handles a shape is just a stroke
+			delete out.shape
+		}
+		return out
+	}
+	if (it.type === 'text' && typeof it.text === 'string' && it.size > 0 && ['x', 'y', 'ux', 'uy', 'vx', 'vy', 'size', 'w', 'h'].every((k) => finite(it[k]))) return out
 	return null
 }
