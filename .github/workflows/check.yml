@@ -25,3 +25,5 @@ jobs:
         run: node scripts/l10n.mjs
       - name: Build package
         run: ./package.sh
+      - name: Tests
+        run: npm test
