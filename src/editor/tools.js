@@ -61,6 +61,7 @@ const SBTN_CLICK_MS = 1000 // a press shorter than this is a click; longer holds
 const PINCH_MS = 350
 const PINCH_SLOP = 24
 const PALM_MS = 1000 // a touch this soon after the pen was near the screen is probably the hand
+const PEN_LOST_MS = 5000 // a pen that touches the screen sends something all the time
 
 /** pen side button / eraser end pressed? (button 2 / 5 on down, bitmask 2 / 32 always) */
 const penErases = (e) => e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & PEN_ERASE_BUTTONS) !== 0)
@@ -197,6 +198,7 @@ export class Tools {
 	onDown(e) {
 		const isPen = e.pointerType === 'pen'
 		const isTouch = e.pointerType === 'touch'
+		const penQuiet = performance.now() - this.lastPen > PEN_LOST_MS
 		if (isPen) this.lastPen = performance.now()
 		// the scrollbars belong to the browser
 		const sc = this.v.scroller
@@ -209,7 +211,13 @@ export class Tools {
 			this.hooks.onPenDetected?.()
 		}
 		// palm rejection: while the pen is on the screen, ignore touches completely
-		if (isTouch && this.action?.pointerType === 'pen') return
+		if (isTouch && this.action?.pointerType === 'pen' && !penQuiet) return
+		// There is only one pen and one mouse. If they are pressed again (or the pen has not sent anything
+		// for a long time), the end of their last action got lost.
+		if (['pen', 'mouse'].includes(this.action?.pointerType)) {
+			this.finishAction()
+			for (const [id, p] of this.pointers) if (p.type !== 'touch') this.pointers.delete(id)
+		}
 		this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
 		try { sc.setPointerCapture(e.pointerId) } catch (er) { /* ignore */ }
 		e.preventDefault()

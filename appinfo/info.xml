@@ -17,7 +17,8 @@
 * **Shapes:** rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end and it snaps to a perfect square, circle or straight line. Shapes can be moved and resized afterwards with their handles
 * **Colors that just work,** three line widths, undo and redo
 * **Save or save as copy, at any time,** as often as you like, also after saving
-* **Fast:** opens in a fraction of a second, pages are rendered on demand and stay sharp at any zoom level
+* **Fast:** large plans are shown while they are still being downloaded, pages are drawn in the background and stay sharp at any zoom level
+* **Careful with your files:** the original content of a PDF stays untouched, pictures keep their date and location, and a file is only replaced when the new version has arrived completely
 * **Stays editable:** your drawing is stored inside the file. Re-open it to keep drawing or erasing, nothing gets burnt in twice. In PDFs the drawing is also a real PDF layer that other PDF programs can show or hide.
 * **Can be the default viewer** for PDF, PNG and JPEG files: administrators choose the default, users can override it in their personal settings.
 * Pen aware: once a stylus is used, one finger scrolls and only the pen draws, with palm rejection. The side button or eraser end erases (on Samsung tablets, a click of the S Pen button switches to the eraser and back)
@@ -32,10 +33,11 @@ Open a file from the "…" menu with **Draw & annotate**, or simply click it if 
 * **Formen:** Rechteck, Ellipse, Dreieck, Linie, Pfeil und Doppelpfeil. Am Ende kurz stillhalten, und es wird ein perfektes Quadrat, ein Kreis oder eine gerade Linie. Formen lassen sich danach über ihre Griffe verschieben und in der Grösse ändern
 * **Farben, die einfach funktionieren,** drei Strichstärken, Rückgängig und Wiederholen
 * **Speichern oder als Kopie speichern, jederzeit,** so oft du willst, auch nach dem Speichern
-* **Schnell:** öffnet in Sekundenbruchteilen, Seiten werden bei Bedarf gerendert und bleiben bei jedem Zoom scharf
+* **Schnell:** Grosse Pläne sind schon zu sehen, während sie noch heruntergeladen werden. Seiten werden im Hintergrund gezeichnet und bleiben bei jedem Zoom scharf
+* **Vorsichtig mit deinen Dateien:** Der ursprüngliche Inhalt eines PDFs bleibt unverändert, Bilder behalten Datum und Ort, und eine Datei wird erst ersetzt, wenn die neue Version vollständig angekommen ist
 * **Bleibt bearbeitbar:** Die Zeichnung wird in der Datei gespeichert. Erneut öffnen und weiterzeichnen oder radieren, nichts wird doppelt eingebrannt. In PDFs ist sie zusätzlich eine echte PDF-Ebene.
 * **Kann Standard-Ansicht sein** für PDF-, PNG- und JPEG-Dateien: Die Administration legt den Standard fest, Benutzer können ihn in den persönlichen Einstellungen ändern.
-* Stift-tauglich: Sobald ein Stift benutzt wird, scrollt der Finger und nur der Stift zeichnet, mit Handballenerkennung. Die Seitentaste oder das Radierende radiert (auf Samsung-Tablets wechselt ein Klick auf die S-Pen-Taste zum Radierer und zurück)
+* Stift-tauglich: Sobald ein Stift benutzt wird, scrollt der Finger und nur der Stift zeichnet, mit Handballenerkennung. Die Seitentaste oder das Radierer-Ende des Stifts radiert (auf Samsung-Tablets wechselt ein Klick auf die S-Pen-Taste zum Radierer und zurück)
 * Funktioniert in den Nextcloud-Apps für Android und iOS: unter „Bearbeiten“ im Dateimenü
 
 Öffne eine Datei über das „…“-Menü mit **Zeichnen & bearbeiten**, oder klicke sie einfach an, wenn Zeichenbrett als Standard eingestellt ist.]]></description>

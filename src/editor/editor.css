@@ -69,7 +69,10 @@ body.zb-open { overflow: hidden; }
 	border-radius: 50%; cursor: pointer; border: 1px solid var(--zb-outline); touch-action: manipulation;
 }
 .zb-root .zb-swatch.zb-active { outline: 2px solid var(--zb-primary); outline-offset: 2px; }
-.zb-root .zb-colorinput { width: 36px; height: 30px; padding: 0; margin: 0 4px; border: 0; background: none; cursor: pointer; }
+.zb-root .zb-colorinput { appearance: none; -webkit-appearance: none; width: 36px; min-width: 0; height: 30px; min-height: 0; padding: 4px 2px; margin: 0 4px; border: 0; background: none; cursor: pointer; }
+.zb-colorinput::-webkit-color-swatch-wrapper { padding: 0; }
+.zb-colorinput::-webkit-color-swatch { border: 1px solid var(--zb-outline); border-radius: 4px; }
+.zb-colorinput::-moz-color-swatch { border: 1px solid var(--zb-outline); border-radius: 4px; }
 
 /* ---------- document */
 .zb-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; overflow: clip; background: var(--zb-stage); }

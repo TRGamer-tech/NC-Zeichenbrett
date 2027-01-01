@@ -18,13 +18,14 @@ Zeichenbrett fixes exactly that and stays out of your way:
 - **Shapes.** Rectangle, ellipse, triangle, line, arrow and double arrow. Hold still at the end of the drag and the shape snaps to a perfect square, circle, equilateral triangle or a line in 15° steps. Afterwards, move and resize it with its handles (tap a shape's outline to select it). Only the handles change a shape, so drawing a new shape never moves an old one.
 - **Colors that work**, three line widths, undo and redo.
 - **Save, or save as copy, at any time**, as often as you like, also after you have already saved.
-- **Fast.** Opens in a fraction of a second (pdf-lib is only loaded when saving). Pages render on demand and stay sharp at any zoom, even on large CAD plans: when zooming in, only the visible part is re-rendered, and only the drawing operations inside it are executed.
-- **Stays editable.** The drawing is stored inside the file, so you can reopen it and keep drawing or erasing without anything being burnt in twice. In PDFs it is also a real PDF layer (Optional Content Group) that other PDF programs can show or hide.
+- **Fast.** On a slow connection, large PDFs are shown while they are still being downloaded: the first page of a 50 MB plan is there in about a second. Pages are drawn in the background, so you can write and zoom on heavy CAD plans while they get sharp. Saving only appends the drawing to a PDF instead of rewriting the file.
+- **Stays editable.** The drawing is stored inside the file (PDF, PNG, JPEG, WebP), so you can reopen it and keep drawing or erasing without anything being burnt in twice. In PDFs it is also a real PDF layer (Optional Content Group) that other PDF programs can show or hide.
+- **Careful with your files.** The original content of a PDF stays as it is, byte for byte, and pictures keep their date, location and camera data. A file is only replaced when the new version has arrived completely, and if somebody else has changed it in the meantime, you are asked first.
 - **Can be the default viewer** for PDF, PNG and JPEG. Admins set the default, every user can override it in their personal settings. This works even with `files_pdfviewer` enabled.
 - **Pen aware.** Once you use a pen (S Pen, Surface Pen, Lenovo/Wacom pens, Apple Pencil), one finger scrolls and only the pen draws, with palm rejection. The pen's side button or eraser end erases, also when pressed mid-stroke, and while hovering with the button held the eraser circle shows what will go. Samsung tablets only report the S Pen button while the pen hovers, so there a click of the side button switches between the current tool and the eraser. *Personal settings → Zeichenbrett → Pen test* shows whether your browser reports the side button at all. A toolbar switch lets the finger draw again. On phones without a pen, one finger draws and two fingers zoom and pan.
 - **Translated** into German (informal and formal), French and Italian.
 
-Supports Nextcloud 31 to 35.
+Supports Nextcloud 32 to 35 and current versions of Chrome, Edge, Firefox and Safari (tested with Chromium 126 to 159, Firefox 140 ESR and 162, WebKit 2.52).
 
 ## Usage
 
@@ -39,21 +40,21 @@ Supports Nextcloud 31 to 35.
 | Space or right mouse (hold) | Pan | Ctrl+wheel, + / - / 0 | Zoom |
 | Page Up / Down | Previous / next page | Esc | Close |
 | Ctrl+Enter (text field) | Done | Esc (text field) | Cancel |
-| S (shape tool active) | Next shape | | |
+| S (shape tool active) | Next shape | Delete / Backspace | Remove the selected shape |
 
 ## Mobile apps (Android, iOS)
 
 The Nextcloud apps do not run the web interface's file menu, they use Nextcloud's **Direct Editing** instead. Zeichenbrett registers there, so it appears under **Edit** in the app's file menu and opens in the app's built-in web view.
 
 - File types set to open in Zeichenbrett (admin default or personal setting) are reported as preferred, so the app picks Zeichenbrett over office editors for them. Other supported types are offered as an alternative only.
-- The web view has no login session. Loading and saving use a token that is signed with the instance secret, bound to one user and one file and valid for 12 hours. Invalid tokens are subject to Nextcloud's brute-force protection.
+- The web view has no login session. Loading and saving use a token that is signed with the instance secret, bound to one user and one file and valid for 12 hours, or until the user's password changes. Invalid tokens are subject to Nextcloud's brute-force protection.
 - "Copy" saves next to the original file (no folder selection in the app).
 
 ## Installation
 
 ### From the App Store
 
-Not yet. Until then, install it manually.
+In Nextcloud, open **Apps → Files** or **Tools**, look for *Zeichenbrett* and choose **Download and enable**, or run `sudo -u www-data php occ app:install zeichenbrett`. Also on [apps.nextcloud.com](https://apps.nextcloud.com/apps/zeichenbrett).
 
 ### Manually
 
@@ -84,21 +85,24 @@ Translations are in `l10n/src/<language>.json`. `node scripts/l10n.mjs --list` p
 
 ### How it works
 
-- `lib/`: a little PHP. Loads a ~20 KB bootstrap script into Files, stores the default-viewer settings, allows the pdf.js worker in the CSP, and provides the Direct Editing editor plus its token-protected endpoints (`DirectController`, `DirectSessionService`).
+- `lib/`: a little PHP. Loads a ~20 KB bootstrap script into Files, stores the default-viewer settings, answers requests for parts of a file (`FileParts`), and provides the Direct Editing editor plus its token-protected endpoints (`DirectController`, `DirectSessionService`).
 - `src/main.js`: registers the **…** menu action and a hidden default action. The default action uses a very low `order`, so Files picks it before the Viewer's (and thereby `files_pdfviewer`'s) default action.
-- `src/editor/`: the editor, no framework. pdf.js renders, pdf-lib writes (lazy loaded).
-  - **PDF:** every annotated page gets one Form XObject with the drawing, bound to an Optional Content Group. A private catalog entry lists every object that was added plus the drawing as JSON. On reopen exactly those objects are removed, so the original stays untouched.
-  - **PNG / JPEG:** the drawing and the original image are embedded (PNG chunk `zbRd`, JPEG APP15 segments), so reopening is lossless.
-- Files are read and written over WebDAV, `If-Match` prevents overwriting somebody else's changes.
+- `src/editor/`: the editor, no framework. pdf.js reads and draws PDFs, both in workers.
+  - **Loading** (`download.js`, `pdfdoc.js`): if the download turns out to be slow, pdf.js opens the incomplete file and gets the parts it asks for with separate requests. Interrupted downloads continue where they stopped.
+  - **Saving a PDF** (`pdfupdate.js`, `pdfcontent.js`, `pdffont.js`): the drawing is appended as an incremental update. Every annotated page gets one Form XObject, bound to an Optional Content Group. A private catalog entry lists every object that was added plus the drawing as JSON. Reopening cuts the update off again. For damaged files, and for drawings by version 1.7 or older, pdf-lib is loaded and rewrites the file (`pdfsave.js`).
+  - **Images** (`imagefile.js`): the drawing and the original picture are embedded (PNG chunk `zbRd`, JPEG APP15 segments, WebP chunk), so reopening is lossless.
+  - **Viewer** (`viewer.js`): pages near the visible area are canvases, annotations are drawn as vectors on one overlay of which only the changed parts are redrawn.
+- Files are read over WebDAV and written with Nextcloud's chunked upload: a plain `PUT` empties the file before the new content arrives. The etag prevents overwriting somebody else's changes.
 
 ## Known limitations
 
-- Text in PDFs uses the standard font Helvetica. Characters outside Western European (e.g. emoji) are saved as `?`.
-
-- Encrypted / password protected PDFs can be viewed but not saved.
-- WebP images: the drawing is burnt in (no longer erasable). PNG and JPEG stay editable but grow a bit, because the original is stored with them.
+- Text in PDFs can contain Latin, Greek and Cyrillic letters and common symbols. Other characters (Arabic, Hebrew, Asian scripts, emoji) are saved as `?`, the editor tells you which ones.
+- Protected PDFs (with a password or with restrictions) can be viewed but not saved.
+- The drawing belongs to the page content. Form fields and comments of other programs lie above it and can cover it.
+- Images grow when they are saved, because the original picture is stored with them. GIF, BMP and animated pictures can only be saved as a copy (PNG, first picture). Safari cannot write WebP and saves a PNG copy instead.
+- Shares that must not be downloaded can be viewed, if the administrator allows that, but not saved as a copy.
 - Public share links are not supported.
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). Bundles [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0) and [pdf-lib](https://github.com/Hopding/pdf-lib) (MIT).
+[AGPL-3.0-or-later](LICENSE). Bundles [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0), [pdf-lib](https://github.com/Hopding/pdf-lib) (MIT) and other packages, their licences are in `js/THIRD-PARTY-LICENSES.txt` of every release.
