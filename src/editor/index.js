@@ -10,7 +10,7 @@ import { modal, notice, topDialog, closeDialogs } from './dialog.js'
 import { Model } from './model.js'
 import { Viewer } from './viewer.js'
 import { Tools, TOOLS, SHAPES } from './tools.js'
-import { setPdfFiles, startWorker, openPdf, exportPdf, pdfSource } from './pdfdoc.js'
+import { setPdfFiles, startWorker, openPdf, openPartialPdf, exportPdf, pdfSource } from './pdfdoc.js'
 import { openImage, exportImage, imageSource, canExport, WRITABLE } from './imagedoc.js'
 import { setFontFile, loadTextFont } from './render.js'
 import { t } from '../l10n.js'
@@ -35,6 +35,8 @@ const SIZES = {
 }
 const SETTINGS_KEY = 'zeichenbrett.settings.v2'
 const EXT = { 'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg', 'jpe', 'jfif'], 'image/webp': ['webp'], 'application/pdf': ['pdf'] }
+
+const noPassword = (e) => e?.name === 'PasswordException' || e?.message === 'no password'
 
 let styleInjected = false
 let current = null
@@ -129,39 +131,149 @@ class Editor {
 	async init() {
 		this.io.loaded?.() // the mobile apps show the page from now on
 		if (this.isPdf) this.worker = startWorker()
-		let bytes
+		let doc = null
+		let bytes = null
 		try {
-			bytes = await this.io.load((f) => { this.loadingText.textContent = t('Loading {name} … {percent} %', { name: this.io.name, percent: Math.round(f * 100) }) }, this.abort.signal)
+			this.file = await this.io.open(this.abort.signal)
+			this.file.onProgress = (f) => {
+				const percent = Math.round(f * 100)
+				if (percent !== this.percent) this.showProgress(percent)
+			}
+			if (this.isPdf && await this.file.isSlow()) doc = await this.openEarly()
+			if (!doc) bytes = await this.file.done
 		} catch (e) {
-			throw new Error(t('Loading failed: {reason}', { reason: this.reason(e.status, e.status ? '' : t('No connection to the server.')) }))
+			if (this.closed) return
+			if (noPassword(e)) throw new Error(t('This PDF needs a password.'))
+			const text = e.status ? '' : e instanceof TypeError ? t('No connection to the server.') : e.message
+			throw new Error(t('Loading failed: {reason}', { reason: this.reason(e.status, text) }))
 		}
 		if (this.closed) return
-		if (!bytes.length) throw new Error(t('The file is empty.'))
-
-		if (this.isPdf) {
-			let doc
-			try {
-				doc = await openPdf(bytes, this.worker, (wrong) => this.askPassword(wrong))
-			} catch (e) {
-				if (this.closed) return
-				console.warn('[zeichenbrett]', e)
-				throw new Error(e?.name === 'PasswordException' || e?.message === 'no password' ? t('This PDF needs a password.') : t('The PDF is damaged or has an unknown format.'))
-			}
-			if (this.closed) { doc.pdf.destroy(); return }
-			this.doc = doc
-			this.source = pdfSource(doc)
-			this.loadDrawing(doc.layersJson)
-		} else {
-			const doc = await openImage(bytes, this.io.mime, () => this.askPicture())
-			if (this.closed) return
-			this.doc = doc
-			this.source = imageSource(doc)
-			this.loadDrawing(doc.json)
+		if (doc) {
+			this.show(doc)
+			this.finished = this.finish(doc)
+			return
 		}
+		this.file = null // the data is taken over now
+		if (!bytes.length) throw new Error(t('The file is empty.'))
+		this.show(this.isPdf ? await this.openPdf(bytes) : await openImage(bytes, this.io.mime, () => this.askPicture()))
+		if (this.isPdf) await this.loadPages()
+		this.checkSaving()
+	}
+
+	showProgress(percent) {
+		this.percent = percent
+		const text = () => t('Loading {name} … {percent} %', { name: this.io.name, percent })
+		if (this.loading.isConnected) this.loadingText.textContent = text()
+		this.busyLoading?.(text())
+		if (!this.progress) return
+		this.progress.firstChild.style.width = percent + '%'
+		this.progress.setAttribute('aria-valuenow', String(percent))
+	}
+
+	/** Slow connection: show the first page of a PDF before the whole file has arrived */
+	async openEarly() {
+		try {
+			return await openPartialPdf(this.file, this.worker, (wrong) => this.askPassword(wrong))
+		} catch (e) {
+			if (this.closed || noPassword(e)) throw e
+			console.info('[zeichenbrett] the whole file is needed to show it:', e)
+			return null
+		}
+	}
+
+	async openPdf(bytes) {
+		try {
+			return await openPdf(bytes, this.worker, (wrong) => this.askPassword(wrong))
+		} catch (e) {
+			if (!this.closed) console.warn('[zeichenbrett]', e)
+			throw new Error(noPassword(e) ? t('This PDF needs a password.') : t('The PDF is damaged or has an unknown format.'))
+		}
+	}
+
+	show(doc) {
+		if (this.closed) { doc.pdf?.destroy(); return }
+		this.doc = doc
+		this.source = this.isPdf ? pdfSource(doc) : imageSource(doc)
+		this.loadDrawing(this.isPdf ? doc.layersJson : doc.json)
 		this.buildUI()
 		this.loading.remove()
 		if (this.model.layers.some((l) => l.items.some((it) => it.type === 'text'))) this.useTextFont()
-		this.checkSaving()
+	}
+
+	/** Long documents are shown before all their pages are known */
+	async loadPages() {
+		if (this.closed) return
+		await this.doc.loadPages()
+		if (!this.closed && this.source.refresh()) this.viewer.resized()
+	}
+
+	/** The rest of the file arrives while the user is already working with it */
+	async finish(doc) {
+		this.viewer.loading = true
+		this.file.patient = true // now there may be something to lose
+		this.progress = h('div', { class: 'zb-progress', role: 'progressbar', 'aria-label': t('Loading …'), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('div'))
+		this.stage.before(this.progress)
+		this.showProgress(this.percent || 0)
+		try {
+			if (!await doc.complete()) await this.reopen()
+			if (this.closed) return
+			this.viewer.loading = false
+			this.loadPages().then(() => this.checkSaving())
+		} catch (e) {
+			if (this.closed) return
+			console.error('[zeichenbrett]', e)
+			this.loadError = t('Loading failed: {reason}', { reason: e.changed ? t('The file was changed by someone else in the meantime.') : this.reason(e.status, e.status ? '' : e.message) })
+			if (!this.busy) notice(t('Please note'), this.loadError + ' ' + t('You can view what has been loaded so far, but not save. Please open the file again.'))
+		} finally {
+			this.progress?.remove()
+			this.progress = null
+		}
+	}
+
+	/**
+	 * Only the complete file has shown that it contains a drawing by an older version. Open it again,
+	 * and keep what has been drawn in the meantime.
+	 */
+	async reopen() {
+		const bytes = await this.file.done
+		const { scale, sx, sy } = this.viewer
+		this.commitText()
+		this.tools.abortAction()
+		const items = this.model.layers.flatMap((l) => l.items)
+		this.closeView()
+		this.root.prepend(this.loading)
+		await this.doc.pdf.destroy()
+		this.file = null
+		this.model = new Model()
+		try {
+			this.show(await this.openPdf(bytes))
+		} catch (e) {
+			this.fail(e)
+			throw e
+		}
+		if (this.closed) return
+		for (const it of items) this.model.addItem(it)
+		this.viewer.onResize() // now instead of in the next frame
+		this.viewer.setScale(scale)
+		this.viewer.scrollTo(sx, sy)
+	}
+
+	/** Saving needs the whole file, which can still be on its way */
+	async allLoaded(busy) {
+		if (this.progress) {
+			this.busyLoading = busy.text
+			this.showProgress(this.percent)
+			try {
+				await new Promise((resolve, reject) => {
+					busy.signal.addEventListener('abort', () => reject(new Error(ABORTED)), { once: true })
+					this.finished.then(resolve, reject)
+				})
+			} finally {
+				this.busyLoading = null
+			}
+			busy.text(t('Preparing file …'))
+		}
+		if (this.loadError) throw new Error(this.loadError)
 	}
 
 	loadDrawing(json) {
@@ -273,6 +385,7 @@ class Editor {
 		this.nameEl = h('span', { class: 'zb-name' })
 		this.pageLabel = this.isPdf && this.source.count > 1 ? h('span', { class: 'zb-pagelabel' }) : null
 		this.saveBtn = iconBtn('save', t('Save (Ctrl+S)'), () => this.save(), { class: 'zb-primary zb-save', label: t('Save') })
+		const copyBtn = this.io.canCreate ? iconBtn('copy', t('Save as copy (Ctrl+Shift+S)'), () => this.saveCopy(), { label: t('Copy') }) : null
 
 		const bar = h('header', { class: 'zb-top' },
 			h('div', { class: 'zb-title' }, this.dirtyDot, this.nameEl, this.pageLabel),
@@ -285,11 +398,12 @@ class Editor {
 			h('div', { class: 'zb-spacer' }),
 			h('div', { class: 'zb-group' },
 				this.saveBtn,
-				iconBtn('copy', t('Save as copy (Ctrl+Shift+S)'), () => this.saveCopy(), { label: t('Copy') }),
+				copyBtn,
 				iconBtn('close', t('Close (Esc)'), () => this.close())))
 
 		this.stage = h('div', { class: 'zb-stage' })
 		this.toastEl = h('div', { class: 'zb-toast', role: 'status' })
+		this.bar = bar
 		this.root.append(bar, this.stage, this.toastEl)
 		this.showName()
 
@@ -605,6 +719,7 @@ class Editor {
 		if (this.doc.animated) return this.saveCopy(t('Only the first picture of an animation can be saved, please save a copy.'))
 		let copy = false
 		const ok = await this.withBusy(t('Preparing file …'), async (busy) => {
+			await this.allLoaded(busy)
 			const { rev } = this.model // changes that are made from now on are not in the file
 			const prepared = this.io.prepareSave?.(busy.signal)
 			const file = await this.buildFile(format)
@@ -667,8 +782,8 @@ class Editor {
 
 	async showSaveError(text, file) {
 		// last resort for the work of an hour: the finished file can be saved on the device
-		const download = file && this.io.kind === 'dav'
-		const r = await modal(t('Not saved'), [h('p', {}, text), h('p', {}, t('Your drawing is still here, you can try again.'))], [
+		const download = file && this.io.kind === 'dav' && this.io.canCreate
+		const r = await modal(t('Not saved'), [h('p', {}, text), h('p', {}, this.loadError ? t('You can view what has been loaded so far, but not save. Please open the file again.') : t('Your drawing is still here, you can try again.'))], [
 			...(download ? [{ label: t('Download'), value: 'download' }] : []),
 			{ label: t('OK'), value: true, primary: true },
 		])
@@ -701,6 +816,10 @@ class Editor {
 	/** Save under another name. Resolves with true if everything is saved. */
 	async saveCopy(hint = '') {
 		if (this.busy || this.copying || topDialog()) return false
+		if (!this.io.canCreate) {
+			await notice(t('Please note'), this.io.canWrite ? hint || t('No permission') : t('You can view this file, but you are not allowed to save changes to it or to create a copy next to it.'))
+			return false
+		}
 		this.copying = true
 		try {
 			this.commitText()
@@ -770,6 +889,7 @@ class Editor {
 			const name = input.value
 			let taken = false
 			const ok = await this.withBusy(t('Preparing file …'), async (busy) => {
+				await this.allLoaded(busy)
 				const { rev } = this.model
 				const file = await this.buildFile(format)
 				busy.file = file
@@ -806,6 +926,14 @@ class Editor {
 		this.destroy()
 	}
 
+	closeView() {
+		if (this.shapeMenu) this.toggleShapeMenu(false)
+		this.tools?.destroy()
+		this.viewer?.destroy()
+		for (const e of [this.bar, this.stage, this.toastEl]) e?.remove()
+		this.tools = this.viewer = null
+	}
+
 	destroy() {
 		if (this.closed) return
 		this.closed = true
@@ -816,9 +944,7 @@ class Editor {
 		window.removeEventListener('beforeunload', this._unload)
 		clearTimeout(this._toastT)
 		closeDialogs()
-		if (this.shapeMenu) this.toggleShapeMenu(false)
-		this.tools?.destroy()
-		this.viewer?.destroy()
+		this.closeView()
 		this.doc?.image?.close?.() // image memory
 		const stop = () => this.worker?.destroy()
 		if (this.doc?.pdf) this.doc.pdf.destroy().then(stop, stop)

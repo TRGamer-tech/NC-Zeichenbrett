@@ -3,14 +3,14 @@
 // PDF loading and rendering (pdf.js). Writing lives in pdfupdate.js and pdfsave.js.
 
 import * as pdfjs from 'pdfjs-dist'
-import { MARKER, buildUpdate, checkUpdate, splitUpdate } from './pdfupdate.js'
+import { MARKER, buildUpdate, checkUpdate, findUpdate, readDrawing, splitUpdate } from './pdfupdate.js'
 import { needsFont, parseFont } from './pdffont.js'
 
 const loadSaver = () => import('./pdfsave.js')
 
 /**
  * Build the annotated PDF.
- * @param {object} doc  result of openPdf()
+ * @param {PdfDoc} doc
  * @param {import('./model.js').Model} model
  * @return {Promise<{ blob: Blob, missing: string }>}  missing = characters that were replaced by "?"
  */
@@ -23,7 +23,7 @@ export async function exportPdf(doc, model) {
 	const font = model.layers.some((l) => l.items.some((it) => it.type === 'text' && needsFont(it.text))) ? await loadFont() : null
 	if (doc.access === 'append') {
 		try {
-			const update = await buildUpdate(clean, model, doc.pages.length, async (i) => doc.pages[i], font, missing, doc.balances)
+			const update = await buildUpdate(clean, model, doc.pages.length, (i) => doc.page(i), font, missing, doc.balances)
 			return { blob: blob(clean, update), missing: [...missing].join('') }
 		} catch (e) {
 			console.info('[zeichenbrett] rewriting the whole PDF:', e?.message)
@@ -76,10 +76,96 @@ export function startWorker() {
 }
 
 /**
+ * @param {object} source  where pdf.js gets the file from
+ * @param {(wrong: boolean) => Promise<string|null>} askPassword
+ * @param {Promise} [limit]  rejects when it takes too long
+ */
+async function load(source, worker, askPassword, limit) {
+	const task = pdfjs.getDocument({
+		...source,
+		worker,
+		isEvalSupported: false,
+		enableXfa: false,
+		disableAutoFetch: true,
+		wasmUrl: resourceBase + 'wasm/',
+		standardFontDataUrl: resourceBase + 'standard_fonts/',
+		cMapUrl: resourceBase + 'cmaps/',
+		cMapPacked: true,
+		iccUrl: resourceBase + 'iccs/',
+		// GPU-backed scratch canvases (soft masks, transparency groups), as in Firefox's viewer
+		enableHWA: hwa(),
+	})
+	task.onPassword = async (answer, reason) => {
+		const password = await askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD)
+		answer(password === null ? new Error('no password') : password)
+	}
+	try {
+		return await (limit ? Promise.race([task.promise, limit]) : task.promise)
+	} catch (e) {
+		task.destroy().catch(() => {})
+		throw e
+	}
+}
+
+/** How can a file be saved? 'append' (fast), 'rewrite' (the whole file, with pdf-lib) or 'encrypted' (not at all) */
+const accessOf = (clean) => checkUpdate(clean).then(() => 'append', (e) => (e?.message === 'encrypted' ? 'encrypted' : 'rewrite'))
+
+const AT_ONCE = 100 // longer documents are shown before all their pages are known
+
+/** An opened PDF */
+export class PdfDoc {
+	constructor(pdf, layersJson) {
+		this.pdf = pdf
+		this.layersJson = layersJson
+		/** pdf.js pages; undefined = not known yet, null = damaged */
+		this.pages = new Array(pdf.numPages).fill(undefined)
+		this.asked = []
+		this.access = null // see accessOf(); null = not known yet
+		this.balances = new Map()
+		this.ocConfig = null
+	}
+
+	/** page i, null if it is damaged */
+	page(i) {
+		return this.asked[i] ??= this.pdf.getPage(i + 1).catch((e) => {
+			// a damaged page must not keep the others from being shown
+			if (!this.pdf.loadingTask.destroyed) console.warn('[zeichenbrett] page ' + (i + 1), e)
+			return null
+		}).then((p) => (this.pages[i] = p))
+	}
+
+	async loadPages(from = 0, to = this.pages.length) {
+		for (let i = from; i < to; i += AT_ONCE) {
+			await Promise.all(Array.from({ length: Math.min(AT_ONCE, to - i) }, (_, k) => this.page(i + k)))
+		}
+	}
+
+	/** what has to be known before something can be shown */
+	async begin(pages) {
+		await this.loadPages(0, Math.min(pages, this.pages.length))
+		if (!this.pages.some(Boolean)) await this.loadPages()
+		if (!this.pages.some(Boolean)) throw new Error('no pages')
+		try { this.ocConfig = await this.pdf.getOptionalContentConfig() } catch (e) { /* ignore */ }
+		return this
+	}
+
+	/** the file without our own additions */
+	cleanBytes() { return this.pdf.getData() } // it is kept once, in the pdf.js worker
+
+	/** Files that have to be rewritten: is pdf-lib able to do that? Loads it on the way. */
+	async canSave() {
+		if (this.access !== 'rewrite') return this.access === 'append'
+		const saver = await loadSaver()
+		return saver.checkRewrite(await this.cleanBytes(), this.pages.length).then(() => true, () => false)
+	}
+}
+
+/**
  * Open a PDF.
  * @param {Uint8Array} bytes  taken over, not usable afterwards
  * @param {object} worker  from startWorker(), ended by the caller
  * @param {(wrong: boolean) => Promise<string|null>} askPassword
+ * @return {Promise<PdfDoc>} the first pages are known, the others have to be loaded with loadPages()
  */
 export async function openPdf(bytes, worker, askPassword) {
 	let clean = bytes
@@ -100,65 +186,133 @@ export async function openPdf(bytes, worker, askPassword) {
 			console.warn('[zeichenbrett] the stored drawing could not be read', e)
 		}
 	}
-	// How can it be saved? 'append' (fast), 'rewrite' (the whole file, with pdf-lib) or 'encrypted' (not at all)
-	const access = await checkUpdate(clean).then(() => 'append', (e) => (e?.message === 'encrypted' ? 'encrypted' : 'rewrite'))
-	const task = pdfjs.getDocument({
-		// pdf.js takes the buffer over (no copy, except to cut off our update), see cleanBytes()
-		data: clean,
-		worker,
-		isEvalSupported: false,
-		enableXfa: false,
-		disableAutoFetch: true,
-		wasmUrl: resourceBase + 'wasm/',
-		standardFontDataUrl: resourceBase + 'standard_fonts/',
-		cMapUrl: resourceBase + 'cmaps/',
-		cMapPacked: true,
-		iccUrl: resourceBase + 'iccs/',
-		// GPU-backed scratch canvases (soft masks, transparency groups), as in Firefox's viewer
-		enableHWA: hwa(),
-	})
-	task.onPassword = async (answer, reason) => {
-		const password = await askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD)
-		answer(password === null ? new Error('no password') : password)
+	const access = await accessOf(clean)
+	// pdf.js takes the buffer over (no copy, except to cut off our update), see cleanBytes()
+	const doc = new PdfDoc(await load({ data: clean }, worker, askPassword), layersJson)
+	doc.access = access
+	return doc.begin(AT_ONCE)
+}
+
+/** A PDF that is shown while it is still being downloaded */
+class PartialPdfDoc extends PdfDoc {
+	constructor(pdf, file, own, json) {
+		super(pdf, json)
+		this.file = file
+		this.size = file.size
+		this.own = own
+		this.whole = new Promise((resolve, reject) => { this.settle = { resolve, reject } })
+		this.whole.catch(() => { /* reported by complete() */ })
 	}
-	const pdf = await task.promise
-	// a damaged page must not keep the others from being shown
-	const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1).catch((e) => {
-		console.warn('[zeichenbrett] page ' + (i + 1), e)
-		return null
-	})))
-	if (!pages.some(Boolean)) throw new Error('no pages')
-	let ocConfig = null
-	try { ocConfig = await pdf.getOptionalContentConfig() } catch (e) { /* ignore */ }
-	return {
-		pdf,
-		pages,
-		access,
-		layersJson,
-		ocConfig,
-		balances: new Map(),
-		cleanBytes: () => pdf.getData(), // the original file is kept once, in the pdf.js worker
-		/** Files that have to be rewritten: is pdf-lib able to do that? Loads it on the way. */
-		async canSave() {
-			if (access !== 'rewrite') return access === 'append'
-			const saver = await loadSaver()
-			return saver.checkRewrite(await pdf.getData(), pages.length).then(() => true, () => false)
-		},
+
+	cleanBytes() { return this.whole }
+
+	/**
+	 * Wait for the rest of the file. Resolves with false if it has to be opened again with openPdf().
+	 * Rejects if it does not arrive.
+	 */
+	async complete() {
+		try {
+			const bytes = await this.file.done
+			if (bytes.length !== this.size) throw new Error('size')
+			// Changed by another program after it was saved with an older version: only now that is known.
+			if (!this.own && containsAscii(bytes, '/' + MARKER)) return false
+			const clean = bytes.subarray(0, this.own ? this.own.base : bytes.length)
+			this.access = await accessOf(clean)
+			this.settle.resolve(clean)
+			return true
+		} catch (e) {
+			this.settle.reject(e)
+			throw e
+		}
 	}
 }
 
-export function pdfSource({ pages, ocConfig }) {
+const CHUNK = 8192 // pdf.js asks for parts of this size
+
+/** pdf.js reads the cross-reference table bit by bit. Get all of it at once, it is at the end of most files. */
+async function fetchXref(file, length) {
+	const end = new TextDecoder('latin1').decode(await file.range(Math.max(0, length - 1024), length))
+	const at = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(end)?.[1])
+	if (at > length - 8e6 && at < length) await file.range(at - at % CHUNK, length)
+}
+
+/**
+ * Open a PDF that is still being downloaded, so that the first page can be shown early: pdf.js says
+ * which parts of the file it needs for that.
+ * @param {import('./download.js').Download} file
+ * @return {Promise<PdfDoc|null>} null if the complete file is needed
+ */
+export async function openPartialPdf(file, worker, askPassword) {
+	if (!new Set().keys().find) return null // pdf.js uses iterator helpers here
+	const { size } = file
+	const head = String.fromCharCode(...await file.range(0, Math.min(size, 32)))
+	// Written by pdf-lib (bytes 81 81 81 81 in the second line), as version 1.7 and older did: their
+	// drawing can only be taken out of the complete file.
+	if (!/^%PDF-\d\.\d/.test(head) || /^%PDF-\d\.\d\s+%\x81{4}/.test(head)) return null
+	const tail = await file.range(Math.max(0, size - 65536), size)
+	const own = findUpdate(tail, size)
+	if (!own && containsAscii(tail, '/' + MARKER)) return null
+	if (!containsAscii(tail, 'startxref')) return null // damaged: pdf.js would search all of the file
+	const json = own && await readDrawing(await file.range(own.at, own.at + own.length))
+	if (own && !json) return null
+	const length = own ? own.base : size
+	fetchXref(file, length).catch(() => { /* only to be faster */ })
+
+	const transport = new pdfjs.PDFDataRangeTransport(length, null)
+	transport.requestDataRange = async (begin, end) => {
+		try {
+			await file.need(begin, end)
+			// What follows has often arrived as well. Hand it over now instead of in many small steps.
+			const known = Math.min(file.knownUntil(end), end + 512 * 1024)
+			end = known >= length ? length : Math.max(end, known - known % CHUNK)
+			transport.onDataRange(begin, file.bytes.slice(begin, end))
+		} catch (e) { /* closed, or reported by complete() */ }
+	}
+	// An unusual file can need so many steps that it is faster to start again with all the data
+	let asked = false
+	const limit = file.done.then(() => new Promise((resolve, reject) => {
+		setTimeout(() => { if (!asked) reject(new Error('too slow')) }, 1500)
+	}))
+	limit.catch(() => { /* too late, it is open */ })
+	const password = (wrong) => { asked = true; return askPassword(wrong) }
+	const pdf = await load({ range: transport, rangeChunkSize: CHUNK, disableStream: true }, worker, password, limit)
+	return new PartialPdfDoc(pdf, file, own, json).begin(1)
+}
+
+/** @param {PdfDoc} doc */
+export function pdfSource(doc) {
+	const { pages, ocConfig } = doc
 	const vpCache = new Map()
-	const known = pages.find(Boolean).getViewport({ scale: 1 })
-	const sizes = pages.map((p) => { const v = p?.getViewport({ scale: 1 }) || known; return { w: v.width, h: v.height } })
+	const sizeOf = (p) => { const v = p.getViewport({ scale: 1 }); return { w: v.width, h: v.height } }
+	const usual = sizeOf(pages.find(Boolean)) // for pages that are damaged or not known yet
+	const sizes = Array.from(pages, (p) => (p ? sizeOf(p) : usual))
 	const ocPromise = ocConfig ? Promise.resolve(ocConfig) : undefined
 	return {
 		kind: 'pdf',
 		count: pages.length,
 		size: (i) => sizes[i],
+		/** Is page i known? Before that it cannot be shown or drawn on. */
+		ready: (i) => pages[i] !== undefined,
+		/** Load page i. Resolves with true if it has another size than expected. */
+		async want(i) {
+			await doc.page(i)
+			return this.refresh(i, i + 1)
+		},
+		/** Take over the sizes of pages that are known now. Has something changed? */
+		refresh(from = 0, to = pages.length) {
+			let changed = false
+			for (let i = from; i < to; i++) {
+				if (!pages[i]) continue
+				const { w, h } = sizeOf(pages[i])
+				if (Math.abs(w - sizes[i].w) < 0.01 && Math.abs(h - sizes[i].h) < 0.01) continue
+				sizes[i] = { w, h }
+				changed = true
+			}
+			return changed
+		},
 		/** doc units -> page CSS pixels */
 		transform(i, scale) {
-			if (!pages[i]) return [scale, 0, 0, -scale, 0, sizes[i].h * scale] // damaged page
+			if (!pages[i]) return [scale, 0, 0, -scale, 0, sizes[i].h * scale] // damaged or not known yet
 			const key = i + ':' + scale
 			let vp = vpCache.get(key)
 			if (!vp) {

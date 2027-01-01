@@ -69,6 +69,41 @@ export async function davRequest(method, url, options = {}) {
 	return send()
 }
 
+/**
+ * Several parts of one version of a file with one request, see FileParts.php
+ * @param {[number, number][]} ranges  [begin, end), not overlapping
+ */
+export async function fetchParts(url, headers, body, ranges, signal) {
+	const res = await fetch(url, {
+		method: 'POST',
+		cache: 'no-store',
+		credentials: headers.requesttoken ? 'same-origin' : 'omit',
+		headers: { 'Content-Type': 'application/json', ...headers },
+		body: JSON.stringify({ ...body, ranges: ranges.map(([b, e]) => `${b}-${e - 1}`).join() }),
+		signal,
+	})
+	const data = res.ok && res.headers.get('x-zeichenbrett-parts') ? new Uint8Array(await res.arrayBuffer()) : null
+	if (data && data.length === ranges.reduce((n, [b, e]) => n + e - b, 0)) return data
+	const error = Object.assign(new Error('HTTP ' + res.status), { status: res.status })
+	error.changed = res.status === 412 && (await res.text()).includes('"changed"')
+	// not worth another try: everything but a lock, too many requests and trouble on the way
+	error.final = res.ok || res.status === 501 || (res.status < 500 && ![408, 423, 425, 429].includes(res.status))
+	throw error
+}
+
+/** fetchParts() for a file of the logged-in user */
+export async function davParts(fileUrl, etag, ranges, signal) {
+	const path = decodeURIComponent(fileUrl.slice(davRootOf(fileUrl).length))
+	const send = () => fetchParts(generateUrl('/apps/zeichenbrett/parts'), { requesttoken: requestToken() }, { path, etag }, ranges, signal)
+	try {
+		return await send()
+	} catch (e) {
+		// the request token is outdated
+		if (e.status !== 412 || e.changed || !await renewRequestToken()) throw e
+		return send()
+	}
+}
+
 /** Proxies change etags: W/"abc" and "abc-gzip" mean the same version as "abc" */
 export function cleanEtag(etag) {
 	const m = /^\s*(?:W\/)?"?(.*?)(?:-gzip|;gzip|-br)?"?\s*$/.exec(etag || '')

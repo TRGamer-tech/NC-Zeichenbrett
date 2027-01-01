@@ -76,6 +76,13 @@ body.zb-open { overflow: hidden; }
 .zb-scroll { position: absolute; inset: 0; overflow: auto; touch-action: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .zb-sheet { position: relative; overflow: hidden; }
 .zb-page { position: absolute; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.35); overflow: hidden; }
+/* still blank because the file is being loaded */
+.zb-page.zb-wait::after {
+	content: ''; position: absolute; left: calc(50% - 16px); top: min(50%, 40vh); width: 24px; height: 24px; border-radius: 50%;
+	border: 4px solid #ddd; border-top-color: #888; animation: zb-spin .8s linear infinite;
+}
+.zb-progress { position: relative; z-index: 2; height: 3px; margin-bottom: -3px; pointer-events: none; }
+.zb-progress > div { width: 0; height: 100%; background: var(--zb-primary); transition: width .2s; }
 .zb-base { position: absolute; inset: 0; width: 100%; height: 100%; }
 .zb-detail { position: absolute; }
 .zb-overlay { position: absolute; z-index: 1; pointer-events: none; }

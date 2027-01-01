@@ -50,6 +50,8 @@ function stat(node) {
 
 function open(node) {
 	const early = stat(node)
+	// do not wait for the editor to ask for it (goes to the browser's cache)
+	if (node.mime === 'application/pdf' && !editorPromise) fetch(file('pdf.worker.min.js')).catch(() => {})
 	return loadEditor().then((mod) => mod.openEditor(node, { version: VERSION, stat: early }))
 }
 
@@ -140,6 +142,7 @@ for (const action of actions) {
 if (DEFAULT_MIMES.length && !navigator.connection?.saveData) {
 	const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1))
 	const prefetch = () => setTimeout(() => idle(() => {
+		if (editorPromise) return // in use already
 		for (const name of ['zeichenbrett-editor.js', ...(DEFAULT_MIMES.includes('application/pdf') ? ['pdf.worker.min.js'] : [])]) {
 			const link = document.createElement('link')
 			link.rel = 'prefetch'

@@ -10,6 +10,7 @@ namespace OCA\Zeichenbrett\Controller;
 use OCA\Zeichenbrett\AppInfo\Application;
 use OCA\Zeichenbrett\Service\DirectSessionService;
 use OCA\Zeichenbrett\Service\ExpiredTokenException;
+use OCA\Zeichenbrett\Service\FileParts;
 use OCA\Zeichenbrett\Service\InvalidTokenException;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -19,21 +20,17 @@ use OCP\AppFramework\Http\Attribute\PublicPage;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\AppFramework\Http\Response;
 use OCP\AppFramework\Http\StreamResponse;
-use OCP\Files\EntityTooLargeException;
 use OCP\Files\File;
 use OCP\Files\Folder;
-use OCP\Files\ForbiddenException;
 use OCP\Files\IFilenameValidator;
 use OCP\Files\IRootFolder;
 use OCP\Files\NotEnoughSpaceException;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
-use OCP\Files\Storage\ISharedStorage;
 use OCP\IRequest;
 use OCP\ITempManager;
 use OCP\IUserManager;
 use OCP\IUserSession;
-use OCP\Lock\LockedException;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -42,6 +39,8 @@ use Psr\Log\LoggerInterface;
  * DirectSessionService in the X-Zeichenbrett-Token header, bound to one user and file.
  */
 class DirectController extends Controller {
+	use FileErrors;
+
 	private const ACTION = 'zeichenbrett-direct';
 
 	public function __construct(
@@ -52,6 +51,7 @@ class DirectController extends Controller {
 		private IUserSession $userSession,
 		private IFilenameValidator $filenameValidator,
 		private ITempManager $tempManager,
+		private FileParts $parts,
 		private LoggerInterface $logger,
 	) {
 		parent::__construct(Application::APP_ID, $request);
@@ -62,7 +62,7 @@ class DirectController extends Controller {
 	#[BruteForceProtection(action: self::ACTION)]
 	public function getFile(): Response {
 		return $this->withFile(function (File $file): Response {
-			if (!$file->isReadable() || !$this->mayDownload($file)) {
+			if (!$this->parts->mayRead($file)) {
 				return new JSONResponse([], Http::STATUS_FORBIDDEN);
 			}
 			$stream = $file->fopen('rb');
@@ -72,11 +72,20 @@ class DirectController extends Controller {
 			$response = new StreamResponse($stream);
 			$response->addHeader('Content-Type', $file->getMimetype());
 			$response->addHeader('Content-Length', (string)$file->getSize());
+			$response->addHeader('X-Zeichenbrett-Length', (string)$file->getSize()); // proxies remove the other one
 			$response->addHeader('ETag', '"' . $file->getEtag() . '"');
 			$response->addHeader('X-Content-Type-Options', 'nosniff');
 			$response->cacheFor(0);
 			return $response;
 		});
+	}
+
+	/** Parts of the file, see FileParts */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[BruteForceProtection(action: self::ACTION)]
+	public function getParts(string $etag, string $ranges): Response {
+		return $this->withFile(fn (File $file): Response => $this->parts->read($file, $etag, $ranges));
 	}
 
 	/**
@@ -91,8 +100,8 @@ class DirectController extends Controller {
 			if (!$file->isUpdateable()) {
 				return new JSONResponse([], Http::STATUS_FORBIDDEN);
 			}
-			$ifMatch = self::etag($this->request->getHeader('If-Match'));
-			if (!$force && $ifMatch !== '' && $ifMatch !== self::etag($file->getEtag())) {
+			$ifMatch = FileParts::etag($this->request->getHeader('If-Match'));
+			if (!$force && $ifMatch !== '' && $ifMatch !== FileParts::etag($file->getEtag())) {
 				return new JSONResponse(['etag' => $file->getEtag()], Http::STATUS_PRECONDITION_FAILED);
 			}
 			return $this->state($this->write($file));
@@ -124,6 +133,9 @@ class DirectController extends Controller {
 			if (!$this->filenameValidator->isFilenameValid($name)) {
 				return new JSONResponse(['error' => 'invalid name'], Http::STATUS_BAD_REQUEST);
 			}
+			if (!$this->parts->mayCopy($file)) {
+				return new JSONResponse([], Http::STATUS_FORBIDDEN);
+			}
 			$parent = $file->getParent();
 			if ($parent->nodeExists($name)) {
 				$target = $parent->get($name);
@@ -143,8 +155,7 @@ class DirectController extends Controller {
 	}
 
 	/**
-	 * Run an action with the file of the session, translating everything that can go wrong
-	 * into a status code the editor understands.
+	 * Run an action with the file of the session.
 	 *
 	 * @param callable(File, array{user: string, file: int, path: string, expires: int}): Response $action
 	 */
@@ -164,28 +175,12 @@ class DirectController extends Controller {
 		}
 		// versions, activities and log entries need to know who this is (for this request only)
 		$this->userSession->setVolatileActiveUser($user);
-		try {
+		return $this->guarded(function () use ($action, $session): Response {
 			$file = $this->find($session);
-			if ($file === null) {
-				return new JSONResponse(['error' => 'not found'], Http::STATUS_NOT_FOUND);
-			}
-			return $action($file, $session);
-		} catch (LockedException) {
-			return new JSONResponse(['error' => 'locked'], Http::STATUS_LOCKED);
-		} catch (NotEnoughSpaceException) {
-			return new JSONResponse(['error' => 'no space'], Http::STATUS_INSUFFICIENT_STORAGE);
-		} catch (EntityTooLargeException) {
-			return new JSONResponse(['error' => 'too large'], Http::STATUS_REQUEST_ENTITY_TOO_LARGE);
-		} catch (NotPermittedException|ForbiddenException) {
-			return new JSONResponse([], Http::STATUS_FORBIDDEN);
-		} catch (NotFoundException) {
-			return new JSONResponse(['error' => 'not found'], Http::STATUS_NOT_FOUND);
-		} catch (\InvalidArgumentException $e) {
-			return new JSONResponse(['error' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
-		} catch (\Throwable $e) {
-			$this->logger->error('Zeichenbrett could not access a file', ['exception' => $e]);
-			return new JSONResponse(['error' => 'failed'], Http::STATUS_INTERNAL_SERVER_ERROR);
-		}
+			return $file === null
+				? new JSONResponse(['error' => 'not found'], Http::STATUS_NOT_FOUND)
+				: $action($file, $session);
+		}, $this->logger);
 	}
 
 	/**
@@ -206,16 +201,6 @@ class DirectController extends Controller {
 		}
 		$file = $folder->getFirstNodeById($session['file']);
 		return $file instanceof File ? $file : null;
-	}
-
-	/** Shares can forbid downloading ("view only"), which includes handing the file to an editor */
-	private function mayDownload(File $file): bool {
-		$storage = $file->getStorage();
-		if (!$storage->instanceOfStorage(ISharedStorage::class)) {
-			return true;
-		}
-		/** @var ISharedStorage $storage */
-		return $storage->getShare()->canSeeContent();
 	}
 
 	/**
@@ -275,10 +260,5 @@ class DirectController extends Controller {
 			$result['token'] = $this->sessions->create($session['user'], $file->getId(), $path, $session['expires']);
 		}
 		return new JSONResponse($result);
-	}
-
-	/** Proxies change etags: W/"abc" and "abc-gzip" mean the same version as "abc" */
-	private static function etag(string $etag): string {
-		return (string)preg_replace('/^(?:W\/)?"?(.*?)(?:-gzip|;gzip|-br)?"?$/', '$1', trim($etag));
 	}
 }

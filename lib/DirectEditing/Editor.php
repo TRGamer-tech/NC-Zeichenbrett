@@ -10,6 +10,7 @@ namespace OCA\Zeichenbrett\DirectEditing;
 use OCA\Zeichenbrett\AppInfo\Application;
 use OCA\Zeichenbrett\Service\DefaultsService;
 use OCA\Zeichenbrett\Service\DirectSessionService;
+use OCA\Zeichenbrett\Service\FileParts;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
 use OCP\AppFramework\Http\Response;
@@ -45,6 +46,7 @@ class Editor implements IEditor {
 		private IURLGenerator $urlGenerator,
 		private IAppManager $appManager,
 		private IRootFolder $rootFolder,
+		private FileParts $parts,
 	) {
 	}
 
@@ -81,7 +83,7 @@ class Editor implements IEditor {
 			'name' => $file->getName(),
 			'mime' => $file->getMimetype(),
 			'canWrite' => ($file->getPermissions() & Constants::PERMISSION_UPDATE) !== 0,
-			'canCreate' => ($file->getParent()->getPermissions() & Constants::PERMISSION_CREATE) !== 0,
+			'canCreate' => ($file->getParent()->getPermissions() & Constants::PERMISSION_CREATE) !== 0 && $this->parts->mayCopy($file),
 			'version' => $this->appManager->getAppVersion(Application::APP_ID),
 			'jsBase' => $this->urlGenerator->linkTo(Application::APP_ID, 'js/'),
 		]);

@@ -34,9 +34,7 @@ export class Viewer {
 		this.model = model
 		this.scale = 1
 		this.minScale = 0.02
-		let w = 1; let h = 1
-		for (let i = 0; i < source.count; i++) { w = Math.max(w, source.size(i).w); h += source.size(i).h }
-		this.maxScale = Math.max(1, Math.min(40, MAX_CONTENT / Math.max(w, h)))
+		this.maxScale = this.scaleLimit()
 		this.dpr = pixelRatio()
 		this.width = 0
 		this.height = 0
@@ -47,6 +45,8 @@ export class Viewer {
 		this.rects = []
 		this.pages = Array.from({ length: source.count }, () => ({ div: null, base: null, renderedScale: 0, renderedCss: 0, task: null, detail: null, detailTask: null }))
 		this.attached = new Set() // indexes of the pages in the DOM
+		this.wanted = new Set() // pages that were asked for because they were not known yet
+		this.loading = false // the file has not arrived completely
 		this.slowPages = new Set() // slow pages that left the visible area but are still parsed, oldest first
 
 		this.scroller = el('div', 'zb-scroll')
@@ -113,8 +113,9 @@ export class Viewer {
 	}
 
 	scrollTo(x, y) {
-		this.sx = Math.max(0, Math.min(this.sheetW - this.width, x))
-		this.sy = Math.max(0, Math.min(this.sheetH - this.height, y))
+		const snap = (v) => Math.round(v * this.dpr) / this.dpr // the browser does that too
+		this.sx = snap(Math.max(0, Math.min(this.sheetW - this.width, x)))
+		this.sy = snap(Math.max(0, Math.min(this.sheetH - this.height, y)))
 		this.scroller.scrollLeft = this.sx
 		this.scroller.scrollTop = this.sy
 	}
@@ -157,6 +158,42 @@ export class Viewer {
 	}
 
 	// ------------------------------------------------------------------ layout
+	scaleLimit() {
+		let w = 1; let h = 1
+		for (let i = 0; i < this.source.count; i++) { w = Math.max(w, this.source.size(i).w); h += this.source.size(i).h }
+		return Math.max(1, Math.min(40, MAX_CONTENT / Math.max(w, h)))
+	}
+
+	/** Pages have turned out to have another size than expected: the current one stays where it is */
+	resized() {
+		if (!this.rects.length) return
+		this.maxScale = this.scaleLimit()
+		const i = this.currentPage()
+		const old = this.rects[i]
+		this.layout()
+		const r = this.rects[i]
+		this.scrollTo(r.x + (this.sx - old.x) * r.w / old.w, r.y + (this.sy - old.y) * r.h / old.h)
+		this.updatePages()
+		this.onLayout?.()
+		this.requestOverlay()
+		this.requestLive()
+		this.scheduleRender(0)
+	}
+
+	/** While a file is still being loaded, not all pages are known */
+	ready(i) { return this.source.ready?.(i) ?? true }
+
+	want(i) {
+		if (this.wanted.has(i)) return
+		this.wanted.add(i)
+		this.source.want(i).then((resized) => {
+			if (this.destroyed) return
+			if (resized) this.resized()
+			this.redrawOverlay() // annotations are only shown on known pages
+			this.scheduleRender(0, true)
+		})
+	}
+
 	layout() {
 		const s = this.scale
 		const n = this.source.count
@@ -195,6 +232,7 @@ export class Viewer {
 		p.base = el('canvas', 'zb-base')
 		p.div.append(p.base)
 		p.div.style.filter = this.source.cssFilter?.() || ''
+		p.div.classList.toggle('zb-wait', !!this.loading)
 		this.attached.add(i)
 		this.slowPages.delete(i)
 		this.placePage(i)
@@ -321,17 +359,23 @@ export class Viewer {
 		for (const w of go) w.cont()
 	}
 
-	/** lets pdf.js pause between slices; `paused` is the time spent waiting */
+	/** lets pdf.js pause between slices; time() is how long the work took without the waiting */
 	makeGate(urgent) {
-		const g = {
-			paused: 0,
+		const { loading } = this // then pdf.js also waits for data, so only the slices themselves count
+		const t0 = performance.now()
+		let paused = 0; let busy = 0; let since = 0
+		const slice = () => (since ? Math.min(100, performance.now() - since) : 0)
+		return {
+			time: () => (loading ? busy + slice() : performance.now() - t0 - paused),
 			fn: (cont) => {
-				if (this.gateOpen(urgent)) { cont(); return }
-				const t0 = performance.now()
-				this.waiting.push({ urgent, cont: () => { g.paused += performance.now() - t0; cont() } })
+				busy += slice()
+				since = 0
+				const go = () => { since = performance.now(); cont() }
+				if (this.gateOpen(urgent)) { go(); return }
+				const from = performance.now()
+				this.waiting.push({ urgent, cont: () => { paused += performance.now() - from; go() } })
 			},
 		}
-		return g
 	}
 
 	/**
@@ -414,7 +458,7 @@ export class Viewer {
 		const page = forcePage ?? this.pageIndexAtContent(cx, cy)
 		const pr = this.rects[page]
 		const [x, y] = apply(invert(this.source.transform(page, this.scale)), cx - pr.x, cy - pr.y)
-		const inside = cx >= pr.x && cx <= pr.x + pr.w && cy >= pr.y && cy <= pr.y + pr.h
+		const inside = cx >= pr.x && cx <= pr.x + pr.w && cy >= pr.y && cy <= pr.y + pr.h && this.ready(page)
 		return { page, x, y, inside }
 	}
 
@@ -470,6 +514,7 @@ export class Viewer {
 			for (const i of list) {
 				if (this._renderAgain || this.destroyed) return
 				if (!this.attached.has(i)) continue
+				if (!this.ready(i)) { this.want(i); continue }
 				try {
 					await fn(i)
 				} catch (e) {
@@ -535,10 +580,11 @@ export class Viewer {
 		p.task = null
 		if (error) p.failedScale = target
 		else if (!hidden && !document.hidden) { // in a background tab the clock says nothing
-			p.costMs ??= performance.now() - t0 - gate.paused
+			p.costMs ??= gate.time()
 			this.typicalMs = this.typicalMs === undefined ? p.costMs : Math.max(p.costMs, this.typicalMs * 0.8)
 		}
 		stat('base', i, t0, tmp)
+		p.div.classList.remove('zb-wait')
 		p.base.replaceWith(tmp)
 		p.base.width = p.base.height = 0
 		p.base = tmp
@@ -589,7 +635,7 @@ export class Viewer {
 		}
 		if (p.detailTask !== task) return
 		p.detailTask = null
-		p.detailMs = performance.now() - t0 - gate.paused
+		p.detailMs = gate.time()
 		stat(task.filtered ? 'detail*' : 'detail', i, t0, canvas)
 		if (this.scale * d !== want) return // zoom changed meanwhile, a new pass follows
 		p.detailScale = this.scale
@@ -692,8 +738,7 @@ export class Viewer {
 			const r = ov.rects[i]
 			if (r.y + r.h < ov.y) continue
 			if (r.y > ov.y + ov.h) break
-			const box = this.docBox(i, ov, 0, 0, ov.w * ov.dpr, ov.h * ov.dpr)
-			this.collect(ov, i, box, out)
+			if (this.ready(i)) this.collect(ov, i, this.docBox(i, ov, 0, 0, ov.w * ov.dpr, ov.h * ov.dpr), out)
 		}
 		return out
 	}
@@ -860,7 +905,7 @@ export class Viewer {
 
 	onOverlay(ov, i) {
 		const r = ov.rects[i]
-		return !!r && r.y + r.h >= ov.y && r.y <= ov.y + ov.h
+		return !!r && r.y + r.h >= ov.y && r.y <= ov.y + ov.h && this.ready(i)
 	}
 
 	/** redraw a rectangle (in pixels) of an overlay, on one page or on all of them */

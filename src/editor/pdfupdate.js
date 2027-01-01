@@ -597,19 +597,33 @@ export async function buildUpdate(bytes, model, pageCount, pageInfo, font = null
 }
 
 /**
- * Does the file end with an update written by buildUpdate()? Then the original is simply
- * everything before it. Returns { base: length of the original, json } or null, also when another
- * program has added something after our update.
+ * Does the file end with an update written by buildUpdate()? Then the original is simply everything
+ * before it. Not if another program has added something after our update.
+ * @param {Uint8Array} tail  the end of the file
+ * @param {number} size  length of the whole file
+ * @return {{ base: number, at: number, length: number }|null}  length of the original, position and
+ *   length of the drawing data
  */
-export async function splitUpdate(bytes) {
-	const tail = dec(bytes, Math.max(0, bytes.length - 160))
-	const m = new RegExp(TAIL + '(\\d{12}) (\\d{12}) (\\d{12}) (\\d{12})\\nstartxref\\n\\d+\\n%%EOF\\n$').exec(tail)
+export function findUpdate(tail, size) {
+	const end = dec(tail, Math.max(0, tail.length - 160))
+	const m = new RegExp(TAIL + '(\\d{12}) (\\d{12}) (\\d{12}) (\\d{12})\\nstartxref\\n\\d+\\n%%EOF\\n$').exec(end)
 	if (!m) return null
-	const [base, total, at, len] = m.slice(1).map(Number)
-	if (total !== bytes.length || base >= total || at < base || at + len > total) return null
+	const [base, total, at, length] = m.slice(1).map(Number)
+	return total !== size || base >= total || at < base || at + length > total ? null : { base, at, length }
+}
+
+/** the drawing (as in Model.toJSON()), null if the data is damaged */
+export async function readDrawing(data) {
 	try {
-		return { base, json: JSON.parse(new TextDecoder().decode(await inflate(bytes.subarray(at, at + len)))) }
+		return JSON.parse(new TextDecoder().decode(await inflate(data)))
 	} catch (e) {
 		return null
 	}
+}
+
+/** findUpdate() and readDrawing() for a complete file: { base, json } or null */
+export async function splitUpdate(bytes) {
+	const own = findUpdate(bytes.subarray(-160), bytes.length)
+	const json = own && await readDrawing(bytes.subarray(own.at, own.at + own.length))
+	return json ? { base: own.base, json } : null
 }

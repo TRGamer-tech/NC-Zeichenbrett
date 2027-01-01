@@ -11,36 +11,24 @@
 
 import { generateUrl } from '@nextcloud/router'
 import { t } from '../l10n.js'
-import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, parseStat, versionUrl, joinUrl, davRootOf, pickFolder } from './dav.js'
+import { request, safeUpload, prepareUpload, cleanEtag, davExists, davStat, parseStat, versionUrl, joinUrl, davRootOf, davParts, fetchParts, pickFolder } from './dav.js'
+import { Download } from './download.js'
 
 const PERM_UPDATE = 2
 
-/** Read a fetch response into a Uint8Array, reporting progress (0..1). */
-async function readBody(res, onProgress, knownSize = 0) {
-	// with a Content-Encoding the length is that of the compressed data
-	const total = (!res.headers.get('content-encoding') && Number(res.headers.get('content-length'))) || knownSize
-	const incomplete = () => new Error(t('The download was incomplete.'))
-	if (!res.body || !total) return new Uint8Array(await res.arrayBuffer())
-	let out = new Uint8Array(total)
-	let got = 0
-	const reader = res.body.getReader()
-	for (;;) {
-		const { done, value } = await reader.read()
-		if (done) break
-		if (got + value.length > out.length) { // longer than announced
-			const more = new Uint8Array(Math.max(out.length * 2, got + value.length))
-			more.set(out.subarray(0, got))
-			out = more
-		}
-		out.set(value, got)
-		got += value.length
-		onProgress?.(Math.min(1, got / total))
-	}
-	if (got < total) throw incomplete()
-	return got === out.length ? out : out.slice(0, got)
-}
-
 const httpError = (status) => Object.assign(new Error('HTTP ' + status), { status })
+
+/** Shares can forbid downloading. Then there must be no copies either. (same rules as in Files) */
+function mayDownload({ attributes = {} }) {
+	if (String(attributes['hide-download']) === 'true') return false
+	try {
+		const list = attributes['share-attributes'] ? JSON.parse(attributes['share-attributes']) : []
+		const a = list.find(({ scope, key }) => scope === 'permissions' && key === 'download')
+		return !a || a.value === true
+	} catch (e) {
+		return true
+	}
+}
 
 export class DavIO {
 	/** @param {Promise<string|null>} [stat]  answer to a PROPFIND that was sent while the editor was loading */
@@ -53,12 +41,13 @@ export class DavIO {
 		this.mime = node.mime
 		this.etag = null
 		this.canWrite = typeof node.permissions !== 'number' || (node.permissions & PERM_UPDATE) !== 0
-		this.canCreate = true // another folder can be chosen
+		this.canCreate = mayDownload(node) // another folder can be chosen
 		this.canPickFolder = true
 		this.folder = this.url.slice(0, this.url.lastIndexOf('/') + 1)
 	}
 
-	async load(onProgress, signal) {
+	/** Resolves with a Download as soon as the server answers */
+	async open(signal) {
 		// Which version is current? Nothing on the way caches this question. The same version does not
 		// have to be downloaded again, it is taken from the browser's cache.
 		const early = await this.stat?.catch(() => null)
@@ -73,7 +62,12 @@ export class DavIO {
 		if (!res.ok) throw httpError(res.status)
 		// (changed between the two requests: then this is the newer version)
 		this.etag = cleanEtag(res.headers.get('oc-etag') || res.headers.get('etag')) || stat.etag
-		return readBody(res, onProgress, this.etag === stat.etag ? stat.size : 0)
+		const { etag } = this
+		return new Download(res, {
+			size: etag === stat.etag ? stat.size : 0,
+			getParts: etag && ((ranges) => davParts(this.url, etag, ranges, signal)),
+			signal,
+		})
 	}
 
 	/** Has the file really been written? Some proxies answer with a login page and status 200. */
@@ -148,7 +142,8 @@ export class DirectIO {
 		this.base = generateUrl('/apps/zeichenbrett/direct/')
 	}
 
-	async load(onProgress, signal) {
+	/** Resolves with a Download as soon as the server answers */
+	async open(signal) {
 		const res = await fetch(this.base + 'file', {
 			cache: 'no-store',
 			credentials: 'omit',
@@ -156,8 +151,13 @@ export class DirectIO {
 			signal,
 		})
 		if (!res.ok) throw httpError(res.status)
-		this.etag = cleanEtag(res.headers.get('etag'))
-		return readBody(res, onProgress)
+		const etag = this.etag = cleanEtag(res.headers.get('etag'))
+		const { token } = this
+		return new Download(res, {
+			size: Number(res.headers.get('x-zeichenbrett-length')) || 0,
+			getParts: etag && ((ranges) => fetchParts(this.base + 'parts', { 'X-Zeichenbrett-Token': token }, { etag }, ranges, signal)),
+			signal,
+		})
 	}
 
 	/** Upload; the server checks the length before it touches the file. Resolves with its JSON answer. */

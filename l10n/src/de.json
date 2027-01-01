@@ -140,5 +140,7 @@
 	"This file name is not allowed.": "Dieser Dateiname ist nicht erlaubt.",
 	"Overwrite file?": "Datei überschreiben?",
 	"The download was incomplete.": "Die Datei wurde nicht vollständig heruntergeladen.",
-	"The server did not confirm that the file was saved.": "Der Server hat nicht bestätigt, dass die Datei gespeichert wurde."
+	"The server did not confirm that the file was saved.": "Der Server hat nicht bestätigt, dass die Datei gespeichert wurde.",
+	"The file was changed by someone else in the meantime.": "Die Datei wurde inzwischen von jemand anderem geändert.",
+	"You can view what has been loaded so far, but not save. Please open the file again.": "Du kannst ansehen, was bisher geladen wurde, aber nicht speichern. Bitte öffne die Datei noch einmal."
 }
