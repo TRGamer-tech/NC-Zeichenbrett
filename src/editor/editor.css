@@ -88,6 +88,8 @@
 .zb-base { position: absolute; inset: 0; width: 100%; height: 100%; }
 .zb-detail { position: absolute; }
 .zb-overlay { position: absolute; z-index: 1; pointer-events: none; }
+/* highlighter: like ink on the paper, in the saved file too */
+.zb-overlay.zb-marker, .zb-live.zb-marker { mix-blend-mode: multiply; }
 .zb-live { position: absolute; left: 0; top: 0; pointer-events: none; }
 .zb-eraser {
 	position: absolute; left: 0; top: 0; display: none; pointer-events: none; border-radius: 50%; will-change: transform;

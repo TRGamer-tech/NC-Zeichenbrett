@@ -9,11 +9,13 @@
 // * Annotations are drawn as vectors on ONE overlay canvas that is part of the scrolled content and
 //   somewhat larger than the screen. Scrolling moves it along without drawing anything, an edit only
 //   redraws the area it touches, and pages with thousands of strokes are drawn in small slices into
-//   a second canvas that replaces the first one when it is complete.
+//   a second canvas that replaces the first one when it is complete. Highlighter strokes have a
+//   canvas of their own below it, which is multiplied with the page, so that text stays black.
 // * The "live" canvas on top of the screen shows what is being drawn right now, handles and frames.
 
 import { drawItem } from './render.js'
 import { invert, apply, itemBBox } from './geometry.js'
+import { addPreview } from './previews.js'
 
 const GAP = 16
 const MAX_PIXELS = 16 * 1024 * 1024
@@ -28,10 +30,12 @@ const SLICE_MS = 8 // time per frame for drawing annotations
 const KEEP_SLOW = 4 // so many slow pages stay parsed in memory after they have left the visible area
 
 export class Viewer {
-	constructor(stage, source, model) {
+	/** @param {Map<number, Blob>} previews  see previews.js */
+	constructor(stage, source, model, previews = new Map()) {
 		this.stage = stage
 		this.source = source
 		this.model = model
+		this.previews = previews
 		this.scale = 1
 		this.minScale = 0.02
 		this.maxScale = this.scaleLimit()
@@ -87,6 +91,7 @@ export class Viewer {
 		this.scrollUntil = 0
 		this.waiting = []
 		this.liveDraw = null // function(ctx) set by tools, returns nothing
+		this.liveMarker = null // function: is a highlighter stroke being drawn?
 		this.liveAppend = null // function(ctx, view): draw only what is new, false if that is not possible
 	}
 
@@ -102,7 +107,7 @@ export class Viewer {
 		cancelAnimationFrame(this._zoomRaf)
 		this.waiting = []
 		for (const i of [...this.attached]) this.detach(i)
-		for (const c of [this.ov?.canvas, this.job?.canvas, this.live]) if (c) c.width = c.height = 0 // free the memory now
+		for (const c of [this.ov?.canvas, this.ov?.under?.canvas, this.job?.canvas, this.job?.under?.canvas, this.live]) if (c) c.width = c.height = 0 // free the memory now
 		this.ov = this.job = null
 		this.stage.replaceChildren()
 	}
@@ -237,6 +242,24 @@ export class Viewer {
 		this.slowPages.delete(i)
 		this.placePage(i)
 		this.sheet.append(p.div)
+		p.preview = false
+		if (this.previews.has(i)) this.showPreview(i)
+	}
+
+	/** a page that takes long to draw: show a small picture of it in the meantime */
+	async showPreview(i) {
+		const p = this.pages[i]
+		const canvas = p.base
+		const picture = await createImageBitmap(this.previews.get(i)).catch(() => null)
+		if (!picture) return
+		if (p.base === canvas && !p.renderedScale) {
+			canvas.width = picture.width
+			canvas.height = picture.height
+			canvas.getContext('2d').drawImage(picture, 0, 0)
+			p.div.classList.remove('zb-wait')
+			p.preview = true
+		}
+		picture.close()
 	}
 
 	detach(i) {
@@ -590,7 +613,9 @@ export class Viewer {
 		p.base = tmp
 		p.renderedScale = target
 		p.renderedCss = css
+		p.preview = false
 		if (error) throw error
+		if (p.costMs > FAST_PAGE_MS) setTimeout(() => { if (p.base === tmp) addPreview(this.previews, i, tmp) }, 300)
 	}
 
 	dropDetail(p) {
@@ -713,21 +738,46 @@ export class Viewer {
 		const w = Math.min(this.sheetW - x, W * (1 + m / 2)); const h = Math.min(this.sheetH - y, H * (1 + 2 * m))
 		const ov = { x, y, w, h, scale: this.scale, dpr: d, rects: this.rects, view: this.layerView(), hidden: this.hiddenItemId, margin: H * m }
 		ov.list = this.itemsInside(ov)
+		if (ov.list.some(([, it]) => isMarker(it))) ov.list = [...ov.list.filter(([, it]) => isMarker(it)), ...ov.list.filter(([, it]) => !isMarker(it))]
 		const slow = ov.list.length * this.itemMs > SLICE_MS
 		// Zooming with many annotations: the old overlay is shown scaled until the movement ends
 		if (slow && this.ov && !this.fresh(this.ov) && performance.now() < this.busyUntil) return
 		if (!needed && !slow && !this.gateOpen(false)) return // not urgent, and done quickly when it is
-		ov.canvas = !slow && this.ov ? this.ov.canvas : el('canvas', 'zb-overlay')
+		const direct = !slow && this.ov
+		ov.canvas = direct ? this.ov.canvas : el('canvas', 'zb-overlay')
 		ov.canvas.width = Math.max(1, Math.round(w * d))
 		ov.canvas.height = Math.max(1, Math.round(h * d))
 		ov.ctx = ov.canvas.getContext('2d')
+		ov.under = direct ? this.ov.under : null
+		if (ov.under) {
+			ov.under.canvas.width = ov.canvas.width
+			ov.under.canvas.height = ov.canvas.height
+		}
 		ov.next = 0
 		this.job = ov
 	}
 
+	/** where an annotation is drawn: highlighter strokes have their own canvas, made when it is needed */
+	ctxFor(ov, it) {
+		if (!isMarker(it)) return ov.ctx
+		if (!ov.under) {
+			const canvas = el('canvas', 'zb-overlay zb-marker')
+			canvas.width = ov.canvas.width
+			canvas.height = ov.canvas.height
+			ov.under = { canvas, ctx: canvas.getContext('2d') }
+			canvas.style.cssText = ov.canvas.style.cssText
+			if (ov.canvas.isConnected) ov.canvas.before(canvas)
+		}
+		return ov.under.ctx
+	}
+
 	dropJob() {
-		if (this.job.canvas !== this.ov?.canvas) this.job.canvas.width = this.job.canvas.height = 0
-		else this.ov = null // it was drawn into directly
+		if (this.job.canvas !== this.ov?.canvas) {
+			for (const c of [this.job.canvas, this.job.under?.canvas]) if (c) c.width = c.height = 0
+		} else { // it was drawn into directly
+			this.ov.under ??= this.job.under
+			this.ov.stale = true
+		}
 		this.job = null
 	}
 
@@ -767,17 +817,19 @@ export class Viewer {
 
 	runJob() {
 		const ov = this.job
-		const { ctx, list } = ov
+		const { list } = ov
 		const t0 = performance.now()
 		const from = ov.next
 		const direct = ov.canvas === this.ov?.canvas // few annotations: all at once
 		const budget = this.gateOpen(false) ? SLICE_MS * 3 : SLICE_MS // nothing else to do: take larger steps
 		const limit = direct ? Infinity : Math.max(16, budget / this.itemMs)
-		let page = -1; let m = null
+		let page = -1; let m = null; let ctx = null
 		while (ov.next < list.length) {
 			const [i, it, opacity] = list[ov.next]
-			if (i !== page) {
-				if (page >= 0) ctx.restore()
+			const c = this.ctxFor(ov, it)
+			if (i !== page || c !== ctx) {
+				ctx?.restore()
+				ctx = c
 				ctx.save()
 				this.clipToPage(ctx, i, ov)
 				page = i
@@ -787,7 +839,7 @@ export class Viewer {
 			ov.next++
 			if (ov.next - from >= limit || (!direct && (ov.next & 15) === 0 && performance.now() - t0 > budget)) break
 		}
-		if (page >= 0) ctx.restore()
+		ctx?.restore()
 		this.measureDrawing(ov.next - from, t0)
 		if (ov.next < list.length) { this.requestOverlay(); return }
 		// complete: show it
@@ -795,10 +847,11 @@ export class Viewer {
 		this.job = null
 		const old = this.ov
 		this.ov = ov
-		this.placeOverlay(ov, ov.x, ov.y, 1)
 		if (old?.canvas !== ov.canvas) {
-			if (old) { old.canvas.replaceWith(ov.canvas); old.canvas.width = old.canvas.height = 0 } else this.sheet.append(ov.canvas)
+			this.sheet.append(...[ov.under?.canvas, ov.canvas].filter(Boolean))
+			for (const c of [old?.canvas, old?.under?.canvas]) if (c) { c.remove(); c.width = c.height = 0 }
 		}
+		this.placeOverlay(ov, ov.x, ov.y, 1)
 		this.syncOverlay(ov) // changes made while it was being drawn
 	}
 
@@ -818,7 +871,9 @@ export class Viewer {
 	}
 
 	placeOverlay(ov, x, y, f) {
-		Object.assign(ov.canvas.style, { left: x + 'px', top: y + 'px', width: ov.canvas.width / ov.dpr * f + 'px', height: ov.canvas.height / ov.dpr * f + 'px' })
+		const place = { left: x + 'px', top: y + 'px', width: ov.canvas.width / ov.dpr * f + 'px', height: ov.canvas.height / ov.dpr * f + 'px' }
+		Object.assign(ov.canvas.style, place)
+		if (ov.under) Object.assign(ov.under.canvas.style, place)
 	}
 
 	/** scale the overlay together with the pages until it is drawn again, aligned to page i */
@@ -882,10 +937,11 @@ export class Viewer {
 		if (appended.some(([it]) => it.id === ov.hidden) || dirty.size) { appended.forEach(([it]) => add(it)); appended = [] }
 		for (const [it, opacity] of appended) {
 			if (!this.onOverlay(ov, it.page)) continue
-			ov.ctx.save()
-			this.clipToPage(ov.ctx, it.page, ov)
-			drawItem(ov.ctx, it, this.deviceMatrix(it.page, ov), opacity)
-			ov.ctx.restore()
+			const ctx = this.ctxFor(ov, it)
+			ctx.save()
+			this.clipToPage(ctx, it.page, ov)
+			drawItem(ctx, it, this.deviceMatrix(it.page, ov), opacity)
+			ctx.restore()
 		}
 		for (const [i, b] of dirty) {
 			if (!this.onOverlay(ov, i)) continue
@@ -913,25 +969,29 @@ export class Viewer {
 		x0 = Math.max(0, x0); y0 = Math.max(0, y0)
 		x1 = Math.min(ov.canvas.width, x1); y1 = Math.min(ov.canvas.height, y1)
 		if (x1 <= x0 || y1 <= y0) return
-		const { ctx } = ov
 		for (let i = only ?? 0; i <= (only ?? ov.rects.length - 1); i++) {
 			if (!this.onOverlay(ov, i)) continue
-			ctx.save()
-			this.clipToPage(ctx, i, ov)
-			ctx.beginPath()
-			ctx.rect(x0, y0, x1 - x0, y1 - y0)
-			ctx.clip()
-			ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
 			const list = []
 			this.collect(ov, i, this.docBox(i, ov, x0, y0, x1, y1), list)
+			for (const [, it] of list) this.ctxFor(ov, it) // makes sure that there is a canvas for it
 			const m = this.deviceMatrix(i, ov)
-			for (const [, it, opacity] of list) drawItem(ctx, it, m, opacity)
-			ctx.restore()
+			for (const ctx of [ov.under?.ctx, ov.ctx]) {
+				if (!ctx) continue
+				ctx.save()
+				this.clipToPage(ctx, i, ov)
+				ctx.beginPath()
+				ctx.rect(x0, y0, x1 - x0, y1 - y0)
+				ctx.clip()
+				ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
+				for (const [, it, opacity] of list) if (this.ctxFor(ov, it) === ctx) drawItem(ctx, it, m, opacity)
+				ctx.restore()
+			}
 		}
 	}
 
 	drawLive() {
 		const ctx = this.lctx
+		this.live.classList.toggle('zb-marker', !!this.liveMarker?.())
 		const view = `${this.scale} ${this.sx} ${this.sy} ${this.live.width} ${this.live.height}`
 		if (this.liveAppend?.(ctx, view)) return
 		this.liveView = view
@@ -946,6 +1006,8 @@ export class Viewer {
 		ctx.restore()
 	}
 }
+
+const isMarker = (it) => it.blend === 'multiply'
 
 /** Render timings for performance tests: enabled by setting window.__zbStats = [] */
 function stat(kind, page, t0, canvas, task) {

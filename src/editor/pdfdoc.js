@@ -222,7 +222,7 @@ class PartialPdfDoc extends PdfDoc {
 	async complete() {
 		try {
 			const bytes = await this.file.done
-			if (bytes.length !== this.size) throw new Error('size')
+			if (bytes.length !== this.size) throw Object.assign(new Error('another size'), { changed: true })
 			// Changed by another program after it was saved with an older version: only now that is known.
 			if (!this.own && containsAscii(bytes, '/' + MARKER)) return false
 			const clean = bytes.subarray(0, this.own ? this.own.base : bytes.length)

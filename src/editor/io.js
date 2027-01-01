@@ -46,6 +46,9 @@ export class DavIO {
 		this.folder = this.url.slice(0, this.url.lastIndexOf('/') + 1)
 	}
 
+	/** identifies the content (Nextcloud can use an etag twice within one second), null if unknown */
+	get version() { return this.etag && `${this.etag} ${this.size}` }
+
 	/** Resolves with a Download as soon as the server answers */
 	async open(signal) {
 		// Which version is current? Nothing on the way caches this question. The same version does not
@@ -63,11 +66,13 @@ export class DavIO {
 		// (changed between the two requests: then this is the newer version)
 		this.etag = cleanEtag(res.headers.get('oc-etag') || res.headers.get('etag')) || stat.etag
 		const { etag } = this
-		return new Download(res, {
+		const file = new Download(res, {
 			size: etag === stat.etag ? stat.size : 0,
 			getParts: etag && ((ranges) => davParts(this.url, etag, ranges, signal)),
 			signal,
 		})
+		this.size = file.size
+		return file
 	}
 
 	/** Has the file really been written? Some proxies answer with a login page and status 200. */
@@ -85,6 +90,7 @@ export class DavIO {
 		const res = await safeUpload(this.url, blob, mime, { etag: force ? null : this.etag, folder: prepared, onProgress, signal })
 		if (res.status < 300) {
 			this.etag = await this.written(res, this.url, blob)
+			this.size = blob.size
 			this.notify('files:node:updated', this.url)
 		}
 		return { status: res.status, message: res.message }
@@ -114,6 +120,7 @@ export class DavIO {
 		if (res.status >= 300) return { status: res.status === 412 ? 409 : res.status, message: res.message }
 		const copy = new DavIO({ source: url, basename: name, mime })
 		copy.etag = await this.written(res, url, blob)
+		copy.size = blob.size
 		this.notify('files:node:created', url)
 		return { status: res.status, io: copy }
 	}

@@ -17,6 +17,7 @@ import { t } from '../l10n.js'
 import { DavIO, DirectIO } from './io.js'
 import { ABORTED } from './dav.js'
 import { TextField } from './textedit.js'
+import { previewsOf, keepPreviews } from './previews.js'
 
 export { DirectIO }
 
@@ -424,7 +425,8 @@ class Editor {
 		this.root.append(bar, this.stage, this.toastEl)
 		this.showName()
 
-		this.viewer = new Viewer(this.stage, this.source, this.model)
+		this.previews ??= previewsOf(this.io.url, this.io.version)
+		this.viewer = new Viewer(this.stage, this.source, this.model, this.previews)
 		this.viewer.onZoom = (sc) => {
 			this.zoomLabel.textContent = Math.round(sc * 100) + ' %'
 			this.textField?.position()
@@ -757,6 +759,7 @@ class Editor {
 				res = await send(true)
 			}
 			this.check(res)
+			keepPreviews(this.previews, this.io.url, this.io.version)
 			this.model.markSaved(rev)
 			this.toast(this.savedText(t('Saved'), file))
 		})
@@ -918,6 +921,7 @@ class Editor {
 				this.check(res)
 				// from now on Ctrl+S saves into the copy, the original stays untouched
 				this.io = res.io
+				keepPreviews(new Map(this.previews), this.io.url, this.io.version)
 				this.showName()
 				this.model.markSaved(rev)
 				this.toast(this.savedText(t('Copy saved: {name}', { name: this.io.name }), file))

@@ -90,6 +90,7 @@ export class Tools {
 		sc.addEventListener('contextmenu', (e) => e.preventDefault())
 		viewer.liveDraw = (ctx) => this.drawLive(ctx)
 		viewer.liveAppend = (ctx, view) => this.appendLive(ctx, view)
+		viewer.liveMarker = () => this.action?.type === 'draw' && this.action.tool === 'marker'
 		viewer.liveWanted = () => this.s.tool === 'text' || !!(this.sel && this.s.tool === 'shape')
 			|| this.action?.type === 'draw' || this.action?.type === 'shape'
 		// text frames and shape handles live on the live layer: redraw them when the drawing changes

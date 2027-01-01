@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 4 * * 1' # weekly: new security advisories for the bundled packages
 
 jobs:
   build:
@@ -27,3 +29,5 @@ jobs:
         run: ./package.sh
       - name: Tests
         run: npm test
+      - name: Known vulnerabilities in bundled packages
+        run: npm audit --omit=dev --audit-level=high
