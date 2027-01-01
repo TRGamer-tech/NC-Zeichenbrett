@@ -56,3 +56,30 @@ test('nobody waits forever', async () => {
 	await assert.rejects(d.range(500000, 500100))
 	await assert.rejects(d.range(600000, 600100))
 })
+
+test('storages that need very long for every request are left alone', async () => {
+	const data = file(3e6)
+	let requests = 0
+	const d = new Download(answer(data, { piece: 10000, ms: 2 }), { getParts: async (r) => { requests++; await wait(30); return partsOf(data)(r) } })
+	const now = performance.now.bind(performance)
+	performance.now = () => (requests ? now() + 1e6 : now()) // as if the answer had taken 1000 seconds
+	try {
+		await d.range(2999000, 3e6)
+	} finally {
+		performance.now = now
+	}
+	assert.equal(requests, 1)
+	d.range(2500000, 2500100)
+	await wait(50)
+	assert.equal(requests, 1, 'no further requests')
+	assert.deepEqual(await d.done, data, 'the download brings the rest')
+})
+
+test('a part that comes late does not overwrite what has arrived already', async () => {
+	const data = file(100000)
+	const d = new Download(answer(data))
+	await d.done
+	d.keep(1000, new Uint8Array(5000))
+	d.keep(99000, new Uint8Array(1000))
+	assert.deepEqual(d.bytes, data)
+})

@@ -92,6 +92,7 @@ export class Viewer {
 		this.waiting = []
 		this.liveDraw = null // function(ctx) set by tools, returns nothing
 		this.liveMarker = null // function: is a highlighter stroke being drawn?
+		this.drawingOn = null // function: page of the running stroke
 		this.liveAppend = null // function(ctx, view): draw only what is new, false if that is not possible
 	}
 
@@ -169,15 +170,17 @@ export class Viewer {
 		return Math.max(1, Math.min(40, MAX_CONTENT / Math.max(w, h)))
 	}
 
-	/** Pages have turned out to have another size than expected: the current one stays where it is */
+	/** Pages have turned out to have another size than expected: the one in use stays where it is */
 	resized() {
 		if (!this.rects.length) return
 		this.maxScale = this.scaleLimit()
-		const i = this.currentPage()
+		const i = this.drawingOn?.() ?? this.currentPage()
 		const old = this.rects[i]
 		this.layout()
 		const r = this.rects[i]
-		this.scrollTo(r.x + (this.sx - old.x) * r.w / old.w, r.y + (this.sy - old.y) * r.h / old.h)
+		const dy = this.sy - old.y // below 0: there is still a part of the page before on the screen
+		this.scrollTo(r.x + (this.sx - old.x) * r.w / old.w, r.y + (dy > 0 ? dy * r.h / old.h : dy))
+		this.followZoom(i) // the annotations move along until they are drawn again
 		this.updatePages()
 		this.onLayout?.()
 		this.requestOverlay()
@@ -191,12 +194,14 @@ export class Viewer {
 	want(i) {
 		if (this.wanted.has(i)) return
 		this.wanted.add(i)
-		this.source.want(i).then((resized) => {
-			if (this.destroyed) return
-			if (resized) this.resized()
-			this.redrawOverlay() // annotations are only shown on known pages
-			this.scheduleRender(0, true)
-		})
+		this.source.want(i).then((resized) => { if (!this.destroyed) this.pagesKnown(resized) })
+	}
+
+	/** @param {boolean} resized  some of them have another size than expected */
+	pagesKnown(resized) {
+		if (resized) this.resized()
+		this.redrawOverlay() // annotations are only shown on known pages
+		this.scheduleRender(0, true)
 	}
 
 	layout() {
@@ -213,6 +218,7 @@ export class Viewer {
 			y += h * s + GAP
 		}
 		this.rects = rects
+		this.laidOutFor = this.width
 		this.sheetH = Math.max(y, this.height)
 		this.sheet.style.width = this.sheetW + 'px'
 		this.sheet.style.height = this.sheetH + 'px'
@@ -331,7 +337,7 @@ export class Viewer {
 		const old = this.scale
 		this.scale = ns
 		if (old !== ns) this.fitted = null
-		if (old !== ns || !anchor) this.layout()
+		if (old !== ns || !anchor || this.laidOutFor !== this.width) this.layout()
 		if (anchor) {
 			const pr = this.rects[anchor.i]
 			this.scrollTo(pr.x + anchor.fx * pr.w - ax - dx, pr.y + anchor.fy * pr.h - ay - dy)
@@ -382,15 +388,19 @@ export class Viewer {
 		for (const w of go) w.cont()
 	}
 
-	/** lets pdf.js pause between slices; time() is how long the work took without the waiting */
-	makeGate(urgent) {
-		const { loading } = this // then pdf.js also waits for data, so only the slices themselves count
+	/**
+	 * Lets pdf.js pause between slices; time() is how long the work took without the waiting.
+	 * @param {boolean} [data]  pdf.js may also have to wait for data: then only the slices themselves
+	 *   count, and nothing is known (undefined) if the page is not drawn in the main thread
+	 */
+	makeGate(urgent, data = false) {
 		const t0 = performance.now()
-		let paused = 0; let busy = 0; let since = 0
+		let paused = 0; let busy = 0; let since = 0; let used = false
 		const slice = () => (since ? Math.min(100, performance.now() - since) : 0)
 		return {
-			time: () => (loading ? busy + slice() : performance.now() - t0 - paused),
+			time: () => (!data ? performance.now() - t0 - paused : used ? busy + slice() : undefined),
 			fn: (cont) => {
+				used = true
 				busy += slice()
 				since = 0
 				const go = () => { since = performance.now(); cont() }
@@ -570,7 +580,8 @@ export class Viewer {
 	targetBaseScale(i) {
 		const { w, h } = this.source.size(i)
 		const cap = Math.min(Math.sqrt(MAX_PIXELS / (w * h)), MAX_SIDE / w, MAX_SIDE / h)
-		const cost = this.pages[i].costMs ?? (this.typicalMs < FAST_PAGE_MS / 2 ? this.typicalMs : Infinity)
+		const p = this.pages[i]
+		const cost = p.costMs ?? (p.unmeasured ? 0 : this.typicalMs < FAST_PAGE_MS / 2 ? this.typicalMs : Infinity)
 		return Math.min(cost > HEAVY_PAGE_MS ? this.scale : this.scale * this.dpr, cap)
 	}
 
@@ -586,7 +597,8 @@ export class Viewer {
 		if (p.failedScale === target) return
 		p.task?.cancel()
 		const tmp = el('canvas', 'zb-base')
-		const gate = this.makeGate(!p.renderedScale)
+		// the second time all data is there, then the time shows what the page really costs
+		const gate = this.makeGate(!p.renderedScale, this.loading && !p.unmeasured)
 		const task = this.source.render(i, tmp, target, null, gate.fn)
 		p.task = task
 		const css = this.scale
@@ -604,7 +616,8 @@ export class Viewer {
 		if (error) p.failedScale = target
 		else if (!hidden && !document.hidden) { // in a background tab the clock says nothing
 			p.costMs ??= gate.time()
-			this.typicalMs = this.typicalMs === undefined ? p.costMs : Math.max(p.costMs, this.typicalMs * 0.8)
+			p.unmeasured = p.costMs === undefined
+			if (!p.unmeasured) this.typicalMs = this.typicalMs === undefined ? p.costMs : Math.max(p.costMs, this.typicalMs * 0.8)
 		}
 		stat('base', i, t0, tmp, task)
 		p.div.classList.remove('zb-wait')

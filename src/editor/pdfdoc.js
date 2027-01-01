@@ -75,11 +75,25 @@ function hwa() {
 	try { return localStorage.getItem('zeichenbrett.hwa') !== '0' } catch (e) { return true }
 }
 
+const opened = new WeakMap() // worker -> documents (loading tasks of pdf.js) -> completely open?
+
 /** Start the pdf.js worker, so that it is ready when the file has arrived */
 export function startWorker() {
 	const worker = new PDFWorker()
 	worker.promise.catch(() => { /* closed while loading */ })
+	opened.set(worker, new Map())
 	return worker
+}
+
+/** End the worker and everything that belongs to it, also a document that is still being opened */
+export async function stopWorker(worker) {
+	const open = []
+	for (const [task, ready] of opened.get(worker)) {
+		if (ready) open.push(task.destroy().catch(() => {})) // pdf.js tidies up (fonts and the like)
+		else task._rendererWorker?.destroy() // it would only do that after an answer from the other worker
+	}
+	if (open.length) await Promise.all(open)
+	worker.destroy()
 }
 
 /**
@@ -101,13 +115,17 @@ async function load(source, worker, askPassword, limit) {
 		// GPU-backed scratch canvases (soft masks, transparency groups), as in Firefox's viewer
 		enableHWA: hwa(),
 	})
+	opened.get(worker).set(task, false)
 	task.onPassword = async (answer, reason) => {
 		const password = await askPassword(reason === PasswordResponses.INCORRECT_PASSWORD)
 		answer(password === null ? new Error('no password') : password)
 	}
 	try {
-		return await (limit ? Promise.race([task.promise, limit]) : task.promise)
+		const pdf = await (limit ? Promise.race([task.promise, limit]) : task.promise)
+		opened.get(worker).set(task, true)
+		return pdf
 	} catch (e) {
+		opened.get(worker).delete(task)
 		task.destroy().catch(() => {})
 		throw e
 	}
@@ -238,11 +256,14 @@ class PartialPdfDoc extends PdfDoc {
 
 const CHUNK = 8192 // pdf.js asks for parts of this size
 
-/** pdf.js reads the cross-reference table bit by bit. Get all of it at once, it is at the end of most files. */
+/**
+ * pdf.js reads the cross-reference table bit by bit. Get all of it at once, it is at the end of most
+ * files (not in files for "fast web view", there the first page comes first).
+ */
 async function fetchXref(file, length) {
 	const end = new TextDecoder('latin1').decode(await file.range(Math.max(0, length - 1024), length))
 	const at = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(end)?.[1])
-	if (at > length - 8e6 && at < length) await file.range(at - at % CHUNK, length)
+	if (at > length - Math.min(8e6, length / 2) && at < length) await file.range(at - at % CHUNK, length)
 }
 
 /**
@@ -285,7 +306,9 @@ export async function openPartialPdf(file, worker, askPassword) {
 	limit.catch(() => { /* too late, it is open */ })
 	const password = (wrong) => { asked = true; return askPassword(wrong) }
 	const pdf = await load({ range: transport, rangeChunkSize: CHUNK, disableStream: true }, worker, password, limit)
-	return new PartialPdfDoc(pdf, file, own, json).begin(1)
+	const doc = new PartialPdfDoc(pdf, file, own, json)
+	// pdf.js waits forever for data that does not arrive any more
+	return Promise.race([doc.begin(1), file.done.then(() => doc.begin(1))])
 }
 
 /** @param {PdfDoc} doc */
@@ -295,13 +318,15 @@ export function pdfSource(doc) {
 	const sizeOf = (p) => { const v = p.getViewport({ scale: 1 }); return { w: v.width, h: v.height } }
 	const usual = sizeOf(pages.find(Boolean)) // for pages that are damaged or not known yet
 	const sizes = Array.from(pages, (p) => (p ? sizeOf(p) : usual))
+	// pages whose size has been taken over (pdf.js can know more of them already)
+	const known = Array.from(pages, (p) => p !== undefined)
 	const ocPromise = ocConfig ? Promise.resolve(ocConfig) : undefined
 	return {
 		kind: 'pdf',
 		count: pages.length,
 		size: (i) => sizes[i],
 		/** Is page i known? Before that it cannot be shown or drawn on. */
-		ready: (i) => pages[i] !== undefined,
+		ready: (i) => known[i],
 		/** Load page i. Resolves with true if it has another size than expected. */
 		async want(i) {
 			await doc.page(i)
@@ -311,6 +336,8 @@ export function pdfSource(doc) {
 		refresh(from = 0, to = pages.length) {
 			let changed = false
 			for (let i = from; i < to; i++) {
+				if (pages[i] === undefined) continue
+				known[i] = true
 				if (!pages[i]) continue
 				const { w, h } = sizeOf(pages[i])
 				if (Math.abs(w - sizes[i].w) < 0.01 && Math.abs(h - sizes[i].h) < 0.01) continue
@@ -321,7 +348,7 @@ export function pdfSource(doc) {
 		},
 		/** doc units -> page CSS pixels */
 		transform(i, scale) {
-			if (!pages[i]) return [scale, 0, 0, -scale, 0, sizes[i].h * scale] // damaged or not known yet
+			if (!known[i] || !pages[i]) return [scale, 0, 0, -scale, 0, sizes[i].h * scale] // damaged or not known yet
 			const key = i + ':' + scale
 			let vp = vpCache.get(key)
 			if (!vp) {

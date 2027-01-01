@@ -90,6 +90,7 @@ export class Tools {
 		sc.addEventListener('contextmenu', (e) => e.preventDefault())
 		viewer.liveDraw = (ctx) => this.drawLive(ctx)
 		viewer.liveAppend = (ctx, view) => this.appendLive(ctx, view)
+		viewer.drawingOn = () => this.action?.page
 		viewer.liveMarker = () => this.action?.type === 'draw' && this.action.tool === 'marker'
 		viewer.liveWanted = () => this.s.tool === 'text' || !!(this.sel && this.s.tool === 'shape')
 			|| this.action?.type === 'draw' || this.action?.type === 'shape'
@@ -215,7 +216,8 @@ export class Tools {
 		if (isTouch && this.action?.pointerType === 'pen' && !penQuiet) return
 		// There is only one pen and one mouse. If they are pressed again (or the pen has not sent anything
 		// for a long time), the end of their last action got lost.
-		if (['pen', 'mouse'].includes(this.action?.pointerType)) {
+		const before = this.action?.pointerType
+		if (!isTouch && before === e.pointerType || before === 'pen' && penQuiet) {
 			this.finishAction()
 			for (const [id, p] of this.pointers) if (p.type !== 'touch') this.pointers.delete(id)
 		}
@@ -272,7 +274,7 @@ export class Tools {
 			return
 		}
 		if (penEraser || this.s.tool === 'eraser') {
-			this.startErasing(e, pt, start)
+			if (this.v.ready(pt.page)) this.startErasing(e, pt, start)
 			return
 		}
 		if (grip) {

@@ -10,7 +10,7 @@ import { modal, notice, topDialog, closeDialogs, setDialogParent } from './dialo
 import { Model } from './model.js'
 import { Viewer } from './viewer.js'
 import { Tools, TOOLS, SHAPES } from './tools.js'
-import { setPdfFiles, startWorker, openPdf, openPartialPdf, exportPdf, pdfSource } from './pdfdoc.js'
+import { setPdfFiles, startWorker, stopWorker, openPdf, openPartialPdf, exportPdf, pdfSource } from './pdfdoc.js'
 import { openImage, exportImage, imageSource, canExport, WRITABLE } from './imagedoc.js'
 import { setFontFile, loadTextFont } from './render.js'
 import { t } from '../l10n.js'
@@ -84,7 +84,7 @@ export async function openEditor(node, { version = '', io = null, jsBase = '', s
 	setFontFile(js + 'pdfjs/standard_fonts/LiberationSans-Regular.ttf')
 	const editor = current = new Editor(node, io || new DavIO(node, stat))
 	try {
-		await editor.init()
+		await Promise.race([editor.init(), editor.ended]) // what is being opened may never finish after closing
 	} catch (e) {
 		if (editor.closed) return
 		console.error('[zeichenbrett]', e)
@@ -101,6 +101,7 @@ class Editor {
 		this.closed = false
 		this.busy = null // { cancel() } while a file is being saved
 		this.abort = new AbortController()
+		this.ended = new Promise((resolve) => { this.end = resolve })
 		this.root = h('div', { class: 'zb-root', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Zeichenbrett', tabindex: '-1' })
 		this.loadingText = h('div', { class: 'zb-loading-text', role: 'status' }, t('Loading {name} …', { name: node.basename }))
 		this.loading = h('div', { class: 'zb-loading' }, h('div', { class: 'zb-spinner' }), this.loadingText,
@@ -222,7 +223,7 @@ class Editor {
 	async loadPages() {
 		if (this.closed) return
 		await this.doc.loadPages()
-		if (!this.closed && this.source.refresh()) this.viewer.resized()
+		if (!this.closed) this.viewer.pagesKnown(this.source.refresh())
 	}
 
 	/** The rest of the file arrives while the user is already working with it */
@@ -250,30 +251,26 @@ class Editor {
 
 	/**
 	 * Only the complete file has shown that it contains a drawing by an older version. Open it again,
-	 * and keep what has been drawn in the meantime.
+	 * and keep what has been drawn in the meantime. Until that is ready, everything stays as it is.
 	 */
 	async reopen() {
-		const bytes = await this.file.done
+		// (a copy, because the document that is still shown reads from the other one)
+		const doc = await this.openPdf(this.file.bytes.slice())
+		while (this.tools?.action) await new Promise((resolve) => setTimeout(resolve, 100)) // not in the middle of a stroke
+		if (this.closed) return
 		const { scale, sx, sy } = this.viewer
+		const old = this.doc
 		this.commitText()
-		this.tools.abortAction()
 		const items = this.model.layers.flatMap((l) => l.items)
 		this.closeView()
-		this.root.prepend(this.loading)
-		await this.doc.destroy()
 		this.file = null
 		this.model = new Model()
-		try {
-			this.show(await this.openPdf(bytes))
-		} catch (e) {
-			this.fail(e)
-			throw e
-		}
-		if (this.closed) return
+		this.show(doc)
 		for (const it of items) this.model.addItem(it)
 		this.viewer.onResize() // now instead of in the next frame
 		this.viewer.setScale(scale)
 		this.viewer.scrollTo(sx, sy)
+		old.destroy().catch(() => {})
 	}
 
 	/** Saving needs the whole file, which can still be on its way */
@@ -331,6 +328,7 @@ class Editor {
 	}
 
 	async askPicture() {
+		if (this.closed) return 'picture'
 		const r = await modal(t('Picture was changed'), [h('p', {}, t('This picture was changed in another program after it was saved in Zeichenbrett. Which one do you want to open?'))], [
 			{ label: t('Old picture, drawing can be edited'), value: 'drawing' },
 			{ label: t('Changed picture'), value: 'picture', primary: true },
@@ -561,7 +559,7 @@ class Editor {
 	}
 
 	updatePageLabel() {
-		if (!this.pageLabel) return
+		if (!this.pageLabel || !this.viewer) return // (a last scroll event can come after closing)
 		const text = `${this.viewer.currentPage() + 1} / ${this.source.count}`
 		if (this.pageLabel.textContent !== text) this.pageLabel.textContent = text
 	}
@@ -958,6 +956,7 @@ class Editor {
 	destroy() {
 		if (this.closed) return
 		this.closed = true
+		this.end()
 		this.abort.abort()
 		window.removeEventListener('keydown', this._key, true)
 		window.removeEventListener('keyup', this._keyUp, true)
@@ -967,9 +966,7 @@ class Editor {
 		closeDialogs()
 		this.closeView()
 		this.doc?.image?.close?.() // image memory
-		const stop = () => this.worker?.destroy()
-		if (this.isPdf && this.doc) this.doc.destroy().then(stop, stop)
-		else stop()
+		if (this.worker) stopWorker(this.worker)
 		this.host.remove()
 		this.uncoverPage()
 		if (this.focusBefore?.isConnected) this.focusBefore.focus?.({ preventScroll: true })

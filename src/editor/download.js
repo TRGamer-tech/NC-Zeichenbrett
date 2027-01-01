@@ -8,6 +8,7 @@ import { t } from '../l10n.js'
 
 const BATCH_MS = 5 // parts that are asked for within this time are fetched with one request
 const LATENCY_MS = 150 // a request of its own takes about so long at least
+const SLOW_MS = 3000 // requests that take longer do more harm than good
 const READ_AHEAD = 128 * 1024
 const PIECE = 4 * 1024 * 1024 // larger parts are split
 const MAX_BYTES = 8 * 1024 * 1024 // per request, see FileParts.php
@@ -210,7 +211,10 @@ export class Download {
 		this.flying.push(...ranges)
 		this.requests++
 		this.running++
+		const asking = performance.now()
 		this.getParts(ranges).then((data) => {
+			// Some external storages (FTP) copy the whole file for every request: that is not worth it
+			if (performance.now() - asking > SLOW_MS + 3 * total / this.rate) this.requests = Infinity
 			let at = 0
 			for (const [begin, end] of ranges) {
 				this.keep(begin, data.subarray(at, at + end - begin))
@@ -230,6 +234,11 @@ export class Download {
 
 	keep(begin, data) {
 		if (begin + data.length > this.bytes.length) return // the file has grown in the meantime
+		if (begin < this.got) { // that part has arrived already
+			data = data.subarray(this.got - begin)
+			begin = this.got
+			if (!data.length) return
+		}
 		this.bytes.set(data, begin)
 		const merged = []
 		for (const [b, e] of [...this.islands, [begin, begin + data.length]].sort((x, y) => x[0] - y[0])) {

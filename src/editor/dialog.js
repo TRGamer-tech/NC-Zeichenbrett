@@ -32,6 +32,7 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select, textarea
  * @return {Promise<any>} value of the button; null for Escape or a click next to the dialog
  */
 export function modal(title, body, buttons, onOpen) {
+	if (!parent?.isConnected) return Promise.resolve(null) // the editor has been closed in the meantime
 	return new Promise((resolve) => {
 		const before = focused()
 		let closed = false
