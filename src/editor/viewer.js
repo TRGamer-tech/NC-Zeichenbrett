@@ -583,7 +583,7 @@ export class Viewer {
 			p.costMs ??= gate.time()
 			this.typicalMs = this.typicalMs === undefined ? p.costMs : Math.max(p.costMs, this.typicalMs * 0.8)
 		}
-		stat('base', i, t0, tmp)
+		stat('base', i, t0, tmp, task)
 		p.div.classList.remove('zb-wait')
 		p.base.replaceWith(tmp)
 		p.base.width = p.base.height = 0
@@ -636,7 +636,7 @@ export class Viewer {
 		if (p.detailTask !== task) return
 		p.detailTask = null
 		p.detailMs = gate.time()
-		stat(task.filtered ? 'detail*' : 'detail', i, t0, canvas)
+		stat(task.filtered ? 'detail*' : 'detail', i, t0, canvas, task)
 		if (this.scale * d !== want) return // zoom changed meanwhile, a new pass follows
 		p.detailScale = this.scale
 		p.detailDensity = d
@@ -948,9 +948,9 @@ export class Viewer {
 }
 
 /** Render timings for performance tests: enabled by setting window.__zbStats = [] */
-function stat(kind, page, t0, canvas) {
+function stat(kind, page, t0, canvas, task) {
 	if (Array.isArray(window.__zbStats)) {
-		window.__zbStats.push({ kind, page, ms: Math.round(performance.now() - t0), mpx: +(canvas.width * canvas.height / 1e6).toFixed(1), at: Math.round(performance.now()) })
+		window.__zbStats.push({ kind, page, ms: Math.round(performance.now() - t0), mpx: +(canvas.width * canvas.height / 1e6).toFixed(1), at: Math.round(performance.now()), worker: !!task.inWorker?.() })
 	}
 }
 

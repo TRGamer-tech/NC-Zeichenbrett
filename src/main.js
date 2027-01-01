@@ -31,6 +31,8 @@ const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="
 // ?v=<app version>: otherwise browsers keep running the editor of an older version
 const file = (name) => generateFilePath(APP_ID, '', 'js/') + name + '?v=' + encodeURIComponent(VERSION)
 
+const PDF_WORKERS = ['pdf.worker.min.js', 'pdf.renderer.min.js']
+
 let editorPromise = null
 function loadEditor() {
 	editorPromise ||= import(/* @vite-ignore */ file('zeichenbrett-editor.js')).catch((e) => { editorPromise = null; throw e })
@@ -50,8 +52,8 @@ function stat(node) {
 
 function open(node) {
 	const early = stat(node)
-	// do not wait for the editor to ask for it (goes to the browser's cache)
-	if (node.mime === 'application/pdf' && !editorPromise) fetch(file('pdf.worker.min.js')).catch(() => {})
+	// do not wait for the editor to ask for them (they go to the browser's cache)
+	if (node.mime === 'application/pdf' && !editorPromise) for (const name of PDF_WORKERS) fetch(file(name)).catch(() => {})
 	return loadEditor().then((mod) => mod.openEditor(node, { version: VERSION, stat: early }))
 }
 
@@ -143,7 +145,7 @@ if (DEFAULT_MIMES.length && !navigator.connection?.saveData) {
 	const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1))
 	const prefetch = () => setTimeout(() => idle(() => {
 		if (editorPromise) return // in use already
-		for (const name of ['zeichenbrett-editor.js', ...(DEFAULT_MIMES.includes('application/pdf') ? ['pdf.worker.min.js'] : [])]) {
+		for (const name of ['zeichenbrett-editor.js', ...(DEFAULT_MIMES.includes('application/pdf') ? PDF_WORKERS : [])]) {
 			const link = document.createElement('link')
 			link.rel = 'prefetch'
 			link.as = 'script'

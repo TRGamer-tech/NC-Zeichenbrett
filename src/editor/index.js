@@ -83,7 +83,8 @@ export async function openEditor(node, { version = '', io = null, jsBase = '', s
 		styleInjected = true
 	}
 	const js = jsBase || generateFilePath(APP_ID, '', 'js/')
-	setPdfFiles(js + 'pdf.worker.min.js?v=' + encodeURIComponent(version), js + 'pdfjs/')
+	const v = '?v=' + encodeURIComponent(version)
+	setPdfFiles(js + 'pdf.worker.min.js' + v, js + 'pdf.renderer.min.js' + v, js + 'pdfjs/')
 	setFontFile(js + 'pdfjs/standard_fonts/LiberationSans-Regular.ttf')
 	const editor = current = new Editor(node, io || new DavIO(node, stat))
 	try {
@@ -191,7 +192,7 @@ class Editor {
 	}
 
 	show(doc) {
-		if (this.closed) { doc.pdf?.destroy(); return }
+		if (this.closed) { doc.destroy?.(); return }
 		this.doc = doc
 		this.source = this.isPdf ? pdfSource(doc) : imageSource(doc)
 		this.loadDrawing(this.isPdf ? doc.layersJson : doc.json)
@@ -242,7 +243,7 @@ class Editor {
 		const items = this.model.layers.flatMap((l) => l.items)
 		this.closeView()
 		this.root.prepend(this.loading)
-		await this.doc.pdf.destroy()
+		await this.doc.destroy()
 		this.file = null
 		this.model = new Model()
 		try {
@@ -947,7 +948,7 @@ class Editor {
 		this.closeView()
 		this.doc?.image?.close?.() // image memory
 		const stop = () => this.worker?.destroy()
-		if (this.doc?.pdf) this.doc.pdf.destroy().then(stop, stop)
+		if (this.isPdf && this.doc) this.doc.destroy().then(stop, stop)
 		else stop()
 		this.root.remove()
 		for (const e of this.behind) e.inert = false

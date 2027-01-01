@@ -6,6 +6,7 @@
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "l10n": "node scripts/l10n.mjs",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.mjs",
     "package": "./package.sh"
   },
   "author": "TRGamer-tech",
@@ -19,7 +20,7 @@
     "@nextcloud/initial-state": "^3.0.0",
     "@nextcloud/router": "^3.2.0",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^5.7.284"
+    "pdfjs-dist": "^6.5.438"
   },
   "private": true,
   "repository": {

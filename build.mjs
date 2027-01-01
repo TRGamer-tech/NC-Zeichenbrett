@@ -32,11 +32,13 @@ const builds = [
 	{ ...common, entryPoints: { 'zeichenbrett-editor': 'src/editor/index.js' }, outdir: 'js', splitting: true, chunkNames: 'zb-[hash]', format: 'esm', loader: { '.css': 'text' } },
 ]
 
-// pdf.js worker. Copied with a .js extension so every web server sends a JavaScript MIME type
-copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'js/pdf.worker.min.js')
-// pdf.js helper data: WebAssembly decoders, standard fonts, CJK character maps, ICC profiles
+// pdf.js workers. Copied with a .js extension so every web server sends a JavaScript MIME type.
+// (the "legacy" build, as in src/editor/pdfdoc.js)
+for (const name of ['worker', 'renderer']) copyFileSync(`node_modules/pdfjs-dist/legacy/build/pdf.${name}.min.mjs`, `js/pdf.${name}.min.js`)
+// pdf.js helper data: WebAssembly decoders, standard fonts, CJK character maps, ICC profiles. Without
+// the JavaScript engine for scripts inside PDFs, they are never run here.
 for (const dir of ['wasm', 'standard_fonts', 'cmaps', 'iccs']) {
-	cpSync(`node_modules/pdfjs-dist/${dir}`, `js/pdfjs/${dir}`, { recursive: true })
+	cpSync(`node_modules/pdfjs-dist/${dir}`, `js/pdfjs/${dir}`, { recursive: true, filter: (f) => !/quickjs/i.test(f) })
 }
 
 if (watch) {

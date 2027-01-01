@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // PDF loading and rendering (pdf.js). Writing lives in pdfupdate.js and pdfsave.js.
 
-import * as pdfjs from 'pdfjs-dist'
+// The "legacy" build is the same code with fallbacks for browsers that are one or two years old. The
+// normal one only works with the latest versions.
+import { GlobalWorkerOptions, PasswordResponses, PDFDataRangeTransport, PDFWorker, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { MARKER, buildUpdate, checkUpdate, findUpdate, readDrawing, splitUpdate } from './pdfupdate.js'
 import { needsFont, parseFont } from './pdffont.js'
 
@@ -46,9 +48,14 @@ function loadFont() {
 
 let resourceBase = ''
 
-/** @param {string} workerUrl  @param {string} base URL of js/pdfjs/ (with trailing slash) */
-export function setPdfFiles(workerUrl, base) {
-	pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+/**
+ * @param {string} workerUrl  reads PDFs
+ * @param {string} rendererUrl  draws the pages, also in a worker; without it that happens in the main thread
+ * @param {string} base  URL of js/pdfjs/ (with trailing slash)
+ */
+export function setPdfFiles(workerUrl, rendererUrl, base) {
+	GlobalWorkerOptions.workerSrc = workerUrl
+	GlobalWorkerOptions.rendererSrc = rendererUrl
 	resourceBase = base
 }
 
@@ -70,7 +77,7 @@ function hwa() {
 
 /** Start the pdf.js worker, so that it is ready when the file has arrived */
 export function startWorker() {
-	const worker = new pdfjs.PDFWorker()
+	const worker = new PDFWorker()
 	worker.promise.catch(() => { /* closed while loading */ })
 	return worker
 }
@@ -81,10 +88,9 @@ export function startWorker() {
  * @param {Promise} [limit]  rejects when it takes too long
  */
 async function load(source, worker, askPassword, limit) {
-	const task = pdfjs.getDocument({
+	const task = getDocument({
 		...source,
 		worker,
-		isEvalSupported: false,
 		enableXfa: false,
 		disableAutoFetch: true,
 		wasmUrl: resourceBase + 'wasm/',
@@ -96,7 +102,7 @@ async function load(source, worker, askPassword, limit) {
 		enableHWA: hwa(),
 	})
 	task.onPassword = async (answer, reason) => {
-		const password = await askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD)
+		const password = await askPassword(reason === PasswordResponses.INCORRECT_PASSWORD)
 		answer(password === null ? new Error('no password') : password)
 	}
 	try {
@@ -124,6 +130,9 @@ export class PdfDoc {
 		this.balances = new Map()
 		this.ocConfig = null
 	}
+
+	/** free everything; the worker for reading (see startWorker) stays */
+	destroy() { return this.pdf.loadingTask.destroy() }
 
 	/** page i, null if it is damaged */
 	page(i) {
@@ -258,7 +267,7 @@ export async function openPartialPdf(file, worker, askPassword) {
 	const length = own ? own.base : size
 	fetchXref(file, length).catch(() => { /* only to be faster */ })
 
-	const transport = new pdfjs.PDFDataRangeTransport(length, null)
+	const transport = new PDFDataRangeTransport(length, null)
 	transport.requestDataRange = async (begin, end) => {
 		try {
 			await file.need(begin, end)
@@ -341,10 +350,7 @@ export function pdfSource(doc) {
 			const vp = region ? page.getViewport({ scale, offsetX: -region.x, offsetY: -region.y }) : full
 			canvas.width = region ? region.w : Math.max(1, Math.floor(full.width))
 			canvas.height = region ? region.h : Math.max(1, Math.floor(full.height))
-			const ctx2 = canvas.getContext('2d', { alpha: false })
-			ctx2.fillStyle = '#fff'
-			ctx2.fillRect(0, 0, canvas.width, canvas.height)
-			const params = { canvas, canvasContext: ctx2, viewport: vp, optionalContentConfigPromise: ocPromise }
+			const params = { canvas, viewport: vp, optionalContentConfigPromise: ocPromise }
 			const boxes = page.recordedBBoxes
 			if (!region && !boxes) {
 				params.recordOperations = true
@@ -360,9 +366,9 @@ export function pdfSource(doc) {
 			// when a render is cancelled, pdf.js keeps the boxes recorded so far, and everything after
 			// them would be missing in region renders
 			if (params.recordOperations) task.promise.catch(() => { page.recordedBBoxes = null })
-			// lets the viewer pause rendering between slices while the user interacts
-			if (gate) task.onContinue = gate
-			return { promise: task.promise, cancel: () => task.cancel(), filtered: !!params.operationsFilter }
+			// In the main thread rendering runs in slices: the viewer pauses them while the user interacts.
+			if (gate) task.onContinue = (next) => { if (task.isWorkerRendering) next(); else gate(next) }
+			return { promise: task.promise, cancel: () => task.cancel(), filtered: !!params.operationsFilter, inWorker: () => task.isWorkerRendering }
 		},
 		/** let pdf.js free the parsed page and its images, rendering it again parses it again */
 		release: (i) => pages[i]?.cleanup(),
